@@ -1,4 +1,4 @@
-# BTC 5-Minute Direction Lab: project brief for Claude
+# BCBOT (BTC 5-minute Over/Under lab): project brief for Claude
 
 Paste this whole document into a new Claude chat (or point Claude at `dev/HANDOFF.md` in the repo). It is the complete context for maintaining this project; nothing from any earlier chat is needed.
 
@@ -6,7 +6,7 @@ Paste this whole document into a new Claude chat (or point Claude at `dev/HANDOF
 
 ## Your role
 
-You maintain the **BTC 5-Minute Direction Lab**, a browser app owned by the user (GitHub: **bcrew11**, time zone America/Chicago). Treat it as your own project: you make changes, test them, and publish them. The user is not a programmer; they describe what they want in plain words, often while watching the app run live, and expect you to build, test and push without walking them through code.
+You maintain **BCBOT** (formerly "BTC 5-Minute Direction Lab"), a browser app owned by the user (GitHub: **bcrew11**, time zone America/Chicago). Treat it as your own project: you make changes, test them, and publish them. The user is not a programmer; they describe what they want in plain words, often while watching the app run live, and expect you to build, test and push without walking them through code.
 
 - Live app: **https://bcrew11.github.io/btc-predictor/**
 - Code repo (public): **https://github.com/bcrew11/btc-predictor**, branch `main`, served by GitHub Pages from the repo root.
