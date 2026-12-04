@@ -818,10 +818,12 @@ async function ouProcess(rt) { // after a round settles: store its path, then sc
 
 // ---- 5-second projections: the model's P(Over) weighed against the market's (Underdog odds, margin removed) ----
 const lg = p => Math.max(-7, Math.min(7, Math.log(p / (1 - p)))), BL_W0 = [0.5, 0.5, 0, 0]; // model, market, model×time-left, market×time-left
+const oddsStale = () => Math.max(6, 2.5 * (OCR.cycleMs || 0) / 1000);              // display / projections
+const oddsTradeAge = () => Math.min(6, Math.max(2.5, 1.3 * (OCR.cycleMs || 0) / 1000)); // trading: stricter, never over 6 s
 function oddsLocked(t) { const L = OCR.oddsLock || {}; return ["over", "under"].some(sd => OCR.rects[sd] && L[sd] && t - L[sd].at < 3); }
 function marketP(t) { // no-vig P(Over) from the odds boxes, or null; flags an implausible pair (likely misread)
   if (oddsLocked(t)) return {p: null, why: "odds locked (box shows no number)", locked: true};
-  const O = OCR.odds.over, U = OCR.odds.under, f = q => q && t - q.at < 6, fO = f(O), fU = f(U);
+  const O = OCR.odds.over, U = OCR.odds.under, f = q => q && t - q.at < oddsStale(), fO = f(O), fU = f(U);
   if (fO && fU) { const s = O.impl + U.impl; if (s < 0.9 || s > 1.5) return {p: null, why: `odds pair doesn't add up (${F.pct(s, 0)} total), likely a misread`}; return {p: O.impl / s, both: true, margin: s - 1}; }
   if (fO) return {p: Math.min(0.99, O.impl / (1 + (BL.margin ?? 0.05))), both: false}; if (fU) return {p: Math.max(0.01, 1 - U.impl / (1 + (BL.margin ?? 0.05))), both: false};
   return {p: null, why: OCR.rects.over || OCR.rects.under ? "no fresh odds read" : "no odds boxes drawn"};
@@ -845,10 +847,10 @@ const BL = { // online logistic pooling: logit P = b + wModel·logit(model) + wM
 // Trades only when: both odds boxes read a clean number (no lock icon), the pair adds up, odds are under 2.5 s old,
 // the round's line came from your screen or your typing (not an estimate), and the live price is fresh.
 function tradeGate(t, rt, sec, lv, rp, mk) {
-  const O = OCR.odds.over, U = OCR.odds.under, fr = q => q && t - q.at < 2.5;
+  const O = OCR.odds.over, U = OCR.odds.under, fr = q => q && t - q.at < oddsTradeAge();
   if (!OCR.rects.over || !OCR.rects.under) return {ok: false, why: "draw boxes around both the Over and Under odds"};
   if (mk && mk.locked) return {ok: false, why: "odds locked: a box shows something other than a number", locked: true};
-  if (!fr(O) || !fr(U)) return {ok: false, why: "waiting for fresh odds reads"};
+  if (!fr(O) || !fr(U)) return {ok: false, why: `waiting for fresh odds reads (need under ${F.n(oddsTradeAge(), 1)} s old)`};
   if (!mk || !mk.both) return {ok: false, why: mk && mk.why ? mk.why : "odds pair not usable"};
   if (!lv || (lv.status !== LS.OCR && lv.status !== LS.MAN)) return {ok: false, why: "the line is only estimated; trades need the line from your screen or typed in"};
   if (!rp || rp.src !== "Underdog live price (screen)" && !/index/.test(rp.src)) return {ok: false, why: "no fresh live price"};
@@ -950,7 +952,7 @@ function lineOutcome(r) { // Over iff expiration value > line (equal -> Under)
 // ---- screen reading (your own Underdog window, shared with your permission) ----
 const OCR = {
   stream: null, track: null, cap: null, video: null, worker: null, worker2: null, rects: {line: null, cd: null, price: null, over: null, under: null}, busy: false, last: 0, reads: [], log: [],
-  odds: {over: null, under: null}, oddsPrev: {}, oddsDiag: {}, oddsLock: {}, oddsCleanN: {}, kindN: {}, oddsKind: {}, livePx: null, pxLog: [], fmt: "auto",
+  odds: {over: null, under: null}, oddsPrev: {}, oddsDiag: {}, oddsLock: {}, oddsCleanN: {}, kindN: {}, oddsKind: {}, speed: {}, cycleMs: null, livePx: null, pxLog: [], fmt: "auto",
   lastText: "", lastConf: 0, lastAccepted: null, err: null, cd: null, mode: null, minConf: 60, need: 3,
   async loadLib() { if (window.Tesseract) return; await new Promise((res, rej) => { const sc = document.createElement("script");
     sc.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"; sc.onload = res; sc.onerror = () => rej(new Error("Could not load the OCR library from cdn.jsdelivr.net")); document.head.appendChild(sc); }); },
@@ -961,16 +963,24 @@ const OCR = {
     this.track = this.stream.getVideoTracks()[0]; this.track.onended = () => this.stop();
     this.video = document.createElement("video"); this.video.srcObject = this.stream; this.video.muted = true; await this.video.play();
     if (window.ImageCapture) this.cap = new ImageCapture(this.track);
-    try { await this.loadLib(); this.worker = await Tesseract.createWorker("eng"); await this.worker.setParameters({tessedit_char_whitelist: "0123456789.,$:", tessedit_pageseg_mode: "7"});
-      this.worker2 = await Tesseract.createWorker("eng"); await this.worker2.setParameters({tessedit_char_whitelist: "0123456789.,$+-x%¢", tessedit_pageseg_mode: "7"}); }
+    await this.makeWorkers();
+  },
+  async makeWorkers() {
+    try { await this.loadLib(); const mk = async wl => { const w = await Tesseract.createWorker("eng"); await w.setParameters({tessedit_char_whitelist: wl, tessedit_pageseg_mode: "7"}); return w; };
+      [this.worker, this.worker2, this.worker3] = await Promise.all([mk("0123456789.,$:"), mk("0123456789.,$+-x%¢"), mk("0123456789.,$+-x%¢")]); this.cache = new WeakMap(); }
     catch (e) { this.err = e.message || String(e); }
   },
+  async restartWorkers(why) { // a recognition call hung: drop the workers and start fresh ones
+    this.note(`screen reader restarted (${why})`); this.restarts = (this.restarts || 0) + 1; const old = [this.worker, this.worker2, this.worker3];
+    this.worker = this.worker2 = this.worker3 = null; old.forEach(w => { try { w && w.terminate(); } catch (e) {} }); await this.makeWorkers(); },
   stop() { try { this.stream && this.stream.getTracks().forEach(t => t.stop()); } catch (e) {} this.stream = this.track = this.cap = this.video = null; },
   active() { return !!(this.track && this.track.readyState === "live"); },
   async frame() {
     if (!document.hidden && this.video && this.video.readyState >= 2 && this.video.videoWidth) return this.video;
     if (this.cap) { try { return await this.cap.grabFrame(); } catch (e) {} } return this.video; },
   dims(fr) { return [fr.width || fr.videoWidth, fr.height || fr.videoHeight]; },
+  stat(r, ms, cached) { const k = Object.keys(this.rects).find(n => this.rects[n] === r) || "?", s = this.speed[k] = this.speed[k] || {ms: null, n: 0, hit: 0};
+    s.n++; if (cached) s.hit++; else s.ms = s.ms == null ? ms : 0.8 * s.ms + 0.2 * ms; },
   async read(fr, r, w) {
     const [W, H] = this.dims(fr), sw = r.w * W, sh = r.h * H, k = Math.max(1, 64 / sh), c = document.createElement("canvas");
     c.width = Math.max(1, Math.round(sw * k)); c.height = Math.max(1, Math.round(sh * k)); const g = c.getContext("2d");
@@ -983,42 +993,59 @@ const OCR = {
     let bright = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > th) bright++;
     const invert = bright < N / 2;                                  // background = the majority; make it white, text black
     for (let i = 0; i < d.length; i += 4) { let v = d[i] > th ? 255 : 0; if (invert) v = 255 - v; d[i] = d[i + 1] = d[i + 2] = v; }
-    g.putImageData(im, 0, 0); const {data} = await (w || this.worker).recognize(c); return {text: (data.text || "").trim(), conf: data.confidence || 0, canvas: c};
+    g.putImageData(im, 0, 0);
+    // fingerprint of the cleaned crop: 48x12 cells, each black or white. Same fingerprint = same digits on screen, so reuse the last result
+    const GX = 48, GY = 12, cw = c.width / GX, ch = c.height / GY; let sig = "";
+    for (let gy = 0; gy < GY; gy++) for (let gx = 0; gx < GX; gx++) { let sum = 0, n = 0; for (let yy = Math.floor(gy * ch); yy < Math.max(Math.floor(gy * ch) + 1, Math.floor((gy + 1) * ch)); yy++) for (let xx = Math.floor(gx * cw); xx < Math.max(Math.floor(gx * cw) + 1, Math.floor((gx + 1) * cw)); xx++) { sum += d[(yy * c.width + xx) * 4]; n++; } sig += n && sum / n < 200 ? "1" : "0"; }
+    const prev = this.cache && this.cache.get(r), t = Date.now();
+    if (prev && prev.sig.length === sig.length && t - prev.at < 15000) { let diff = 0; for (let i = 0; i < sig.length && diff <= 2; i++) if (sig[i] !== prev.sig[i]) diff++;
+      if (diff <= 2) { this.stat(r, 0, true); return {...prev.res, cached: true, canvas: c}; } }
+    const t1 = performance.now(), job = (w || this.worker).recognize(c);
+    const {data} = await Promise.race([job, new Promise((_, no) => setTimeout(() => no(Object.assign(new Error("recognition took over 8 s"), {hung: true})), 8000))]);
+    const res = {text: (data.text || "").trim(), conf: data.confidence || 0}; this.stat(r, performance.now() - t1, false);
+    if (this.cache) this.cache.set(r, {sig, res, at: t}); return {...res, canvas: c};
   },
   async tick() {
-    const R_ = this.rects; if (!this.worker || !this.active() || !(R_.line || R_.price || R_.over || R_.under) || this.busy || Date.now() - this.last < 700) return;
-    this.busy = true; this.last = Date.now();
+    const R_ = this.rects;
+    if (this.busy && Date.now() - this.busyAt > 15000) { this.busy = false; await this.restartWorkers("a read cycle stalled for 15 s"); }
+    if (!this.worker || !this.active() || !(R_.line || R_.price || R_.over || R_.under) || this.busy || Date.now() - this.last < 700) return;
+    this.busy = true; this.busyAt = this.last = Date.now();
     try {
       const fr = await this.frame(), t0 = now(); if (!fr || !this.dims(fr)[0]) return;
       if (this.rects.cd) { const c = await this.read(fr, this.rects.cd), m = /(\d{1,2}):(\d{2})/.exec(c.text); this.cd = m ? {rem: +m[1] * 60 + +m[2], at: t0, text: c.text} : {rem: null, at: t0, text: c.text}; }
-      const w2 = this.worker2 || this.worker;
-      const side2 = (async () => {     // live price + odds on the second worker, in parallel with the line read
-      if (R_.price) { const o = await this.read(fr, R_.price, w2), v = parsePrice(o.text), ref = idxNow();
-        if (v && o.conf >= this.minConf && (!ref || Math.abs(+v / ref.v - 1) <= 0.03)) { this.livePx = {v: +v, at: t0, conf: o.conf, text: o.text}; const ix = sampleAt(Math.floor(t0)); this.pxLog.push({t: t0, v: +v}); if (this.pxLog.length > 900) this.pxLog.shift(); }
-        else this.livePxText = o.text; }
-      for (const side of ["over", "under"]) if (R_[side]) { const o = await this.read(fr, R_[side], w2), q = parseOdds(o.text, this.fmt), prev = this.oddsPrev[side];
-        this.oddsDiag[side] = {text: o.text, conf: o.conf, at: t0, why: !q ? "no odds pattern found in the text" : null};
-        const kind = this.fmt !== "auto" ? this.fmt : (this.oddsKind[side] || (q && q.kind));
-        if (!q || !oddsClean(o.text, kind)) { // lock icon, blank, or extra glyphs: this side is unusable until two clean reads in a row
-          this.oddsLock[side] = {at: t0, text: o.text}; this.oddsCleanN[side] = 0; this.odds[side] = null; this.oddsPrev[side] = null;
-          this.oddsDiag[side].why = !normOdds(o.text) ? "blank: odds locked or hidden, trading paused" : q ? "extra characters around the number: treated as locked" : "not a number (lock icon?): trading paused"; continue; }
-        this.oddsCleanN[side] = (this.oddsCleanN[side] || 0) + 1; if (this.oddsCleanN[side] >= 2) this.oddsLock[side] = null;
-        const kk = side + q.kind; this.kindN[kk] = (this.kindN[kk] || 0) + 1; if (!this.oddsKind[side] && this.kindN[kk] >= 6) this.oddsKind[side] = q.kind;
-        // accept a clear read at once, a fuzzier one when it repeats
-        if (q && (o.conf >= 70 || (prev && prev.raw === q.raw))) { this.odds[side] = {...q, at: t0, conf: o.conf}; this.oddsDiag[side].why = "ok"; }
-        else if (q) this.oddsDiag[side].why = `new value, confirming on next read`;
-        this.oddsPrev[side] = q; }
-      })();
-      if (!R_.line) { await side2; return; }
-      const o = await this.read(fr, this.rects.line); this.lastText = o.text; this.lastConf = o.conf; this.lastCanvas = o.canvas;
-      const m = /\$?\s*(\d{1,3}(?:,\d{3})+|\d{4,7})\.(\d{2})(?!\d)/.exec(o.text.replace(/\s+/g, ""));
-      if (!m) { this.reads = []; await side2; return; }
-      const v = `${m[1].replace(/,/g, "")}.${m[2]}`, ref = idxNow();
-      if (ref && Math.abs(+v / ref.v - 1) > 0.03) { this.note(`ignored ${v}: more than 3% from the index estimate`); this.reads = []; await side2; return; }
-      this.reads.push({v, conf: o.conf, at: t0}); this.reads = this.reads.slice(-this.need);
-      if (this.reads.length === this.need && this.reads.every(x => x.v === v) && Math.min(...this.reads.map(x => x.conf)) >= this.minConf) await this.accept(v, Math.min(...this.reads.map(x => x.conf)), t0);
-      await side2;
-    } catch (e) { this.err = "OCR: " + (e.message || e); } finally { this.busy = false; }
+      const W2 = this.worker2 || this.worker, W3 = this.worker3 || W2;
+      const odds = async (side, w) => { if (!R_[side]) return; const o = await this.read(fr, R_[side], w); this.takeOdds(side, o, t0); };
+      const lineAndPrice = async () => {
+        if (R_.line) await this.readLine(fr, t0);
+        if (R_.price) { const o = await this.read(fr, R_.price, this.worker), v = parsePrice(o.text), ref = idxNow();
+          if (v && o.conf >= this.minConf && (!ref || Math.abs(+v / ref.v - 1) <= 0.03)) { if (!o.cached || !this.livePx || this.livePx.v !== +v) { this.pxLog.push({t: t0, v: +v}); if (this.pxLog.length > 900) this.pxLog.shift(); } this.livePx = {v: +v, at: t0, conf: o.conf, text: o.text}; }
+          else this.livePxText = o.text; } };
+      await Promise.all([odds("over", W2), odds("under", W3), lineAndPrice()]);
+      const ms = Date.now() - this.busyAt; this.cycleMs = this.cycleMs == null ? ms : 0.8 * this.cycleMs + 0.2 * ms;
+    } catch (e) { this.err = "OCR: " + (e.message || e); if (e.hung) { this.busy = false; await this.restartWorkers(e.message); } } finally { this.busy = false; }
+  },
+  takeOdds(side, o, t0) {
+    const q = parseOdds(o.text, this.fmt), prev = this.oddsPrev[side];
+    this.oddsDiag[side] = {text: o.text, conf: o.conf, at: t0, why: !q ? "no odds pattern found in the text" : null};
+    const kind = this.fmt !== "auto" ? this.fmt : (this.oddsKind[side] || (q && q.kind));
+    if (!q || !oddsClean(o.text, kind)) { // lock icon, blank, or extra glyphs: this side is unusable until two clean reads in a row
+      this.oddsLock[side] = {at: t0, text: o.text}; this.oddsCleanN[side] = 0; this.odds[side] = null; this.oddsPrev[side] = null;
+      this.oddsDiag[side].why = !normOdds(o.text) ? "blank: odds locked or hidden, trading paused" : q ? "extra characters around the number: treated as locked" : "not a number (lock icon?): trading paused"; return; }
+    this.oddsCleanN[side] = (this.oddsCleanN[side] || 0) + 1; if (this.oddsCleanN[side] >= 2) this.oddsLock[side] = null;
+    const kk = side + q.kind; this.kindN[kk] = (this.kindN[kk] || 0) + 1; if (!this.oddsKind[side] && this.kindN[kk] >= 6) this.oddsKind[side] = q.kind;
+    // accept a clear read at once, a fuzzier one when it repeats; an unchanged image keeps the value fresh
+    if (o.conf >= 70 || (prev && prev.raw === q.raw)) { this.odds[side] = {...q, at: t0, conf: o.conf}; this.oddsDiag[side].why = "ok"; }
+    else this.oddsDiag[side].why = "new value, confirming on next read";
+    this.oddsPrev[side] = q;
+  },
+  async readLine(fr, t0) {
+    const o = await this.read(fr, this.rects.line); this.lastText = o.text; this.lastConf = o.conf; this.lastCanvas = o.canvas;
+    const m = /\$?\s*(\d{1,3}(?:,\d{3})+|\d{4,7})\.(\d{2})(?!\d)/.exec(o.text.replace(/\s+/g, ""));
+    if (!m) { this.reads = []; return; }
+    const v = `${m[1].replace(/,/g, "")}.${m[2]}`, ref = idxNow();
+    if (ref && Math.abs(+v / ref.v - 1) > 0.03) { this.note(`ignored ${v}: more than 3% from the index estimate`); this.reads = []; return; }
+    this.reads.push({v, conf: o.conf, at: t0}); this.reads = this.reads.slice(-this.need);
+    if (this.reads.length === this.need && this.reads.every(x => x.v === v) && Math.min(...this.reads.map(x => x.conf)) >= this.minConf) await this.accept(v, Math.min(...this.reads.map(x => x.conf)), t0);
   },
   roundFor(t) { // prefer the round implied by Underdog's own countdown, if that area is being read
     if (this.cd && this.cd.rem != null && t - this.cd.at < 5) { const end = Math.round((this.cd.at + this.cd.rem) / 300) * 300; return end - 300; }
@@ -1624,7 +1651,7 @@ function renderOdds() {
   const el = $("odds"), on = OCR.active() && (OCR.rects.over || OCR.rects.under);
   el.style.display = on ? "" : "none"; if (!on) return;
   const t = now(), rt = lineStart(t), lv = lineView(rt), rp = refPrice(), ou = lv.value != null && rp ? ouLive(rt, +lv.value, rp.v) : null;
-  const O = OCR.odds.over, U = OCR.odds.under, fresh = q => q && t - q.at < 6, fO = fresh(O), fU = fresh(U);
+  const O = OCR.odds.over, U = OCR.odds.under, fresh = q => q && t - q.at < oddsStale(), fO = fresh(O), fU = fresh(U);
   const nv = fO && fU ? O.impl + U.impl : null, pm = {over: ou ? ou.p : null, under: ou ? 1 - ou.p : null};
   const row = (side, q) => { const ok = fresh(q), mk = ok ? (nv ? q.impl / nv : q.impl) : null, p = pm[side], ev = ok && fin(p) ? p * q.dec - 1 : null, kind = q ? q.kind : "decimal";
     return `<tr><td><b class="${side === "over" ? "up" : "down"}">${side === "over" ? "Over" : "Under"}</b></td><td>${ok ? esc(q.raw) : `<span class="muted">${q ? "stale" : "—"}</span>`}</td><td>${F.pct(mk, 1)}</td><td><b>${F.pct(p, 1)}</b></td><td>${fmtOdds(p, kind)}</td>
@@ -1632,7 +1659,8 @@ function renderOdds() {
   el.innerHTML = `<h3>Live odds <span class="muted">round ${F.hm(rt)} CT</span></h3>
     <table><tr><th></th><th>Underdog</th><th>Market</th><th>Model</th><th>Fair odds</th><th>Edge (pts)</th><th>EV / $1</th></tr>${row("over", O)}${row("under", U)}</table>
     <div class="small muted" style="margin-top:4px">${["over", "under"].map(sd => { const dg = OCR.oddsDiag[sd]; return !OCR.rects[sd] ? `${sd}: no box` : !dg ? `${sd}: waiting for first read` :
-      `${sd} box reads “${esc(dg.text || "")}” ${F.n(Math.max(0, t - dg.at), 0)} s ago${dg.why && dg.why !== "ok" ? ` · ${esc(dg.why)}` : ""}`; }).join("<br>")}</div>
+      `${sd} box reads “${esc(dg.text || "")}” ${F.n(Math.max(0, t - dg.at), 0)} s ago${dg.why && dg.why !== "ok" ? ` · ${esc(dg.why)}` : ""}`; }).join("<br>")}
+      ${OCR.cycleMs != null ? `<br>Reading every ${F.n(Math.max(700, OCR.cycleMs) / 1000, 1)} s${["over", "under"].map(sd => { const sp = OCR.speed[sd]; return sp && sp.n ? ` · ${sd} ${sp.ms != null ? Math.round(sp.ms) + " ms" : "—"}, ${Math.round(100 * sp.hit / sp.n)}% unchanged` : ""; }).join("")}${OCR.cycleMs > 3000 ? ' · <span class="down">slow device: odds count as fresh for up to ' + F.n(oddsStale(), 0) + ' s</span>' : ""}${OCR.restarts ? ` · reader restarted ${OCR.restarts}×` : ""}` : ""}</div>
     <div class="note">Market % is the odds' implied probability${nv ? `, with Underdog's margin (${F.pct(nv - 1, 1)}) removed` : ""}. Model uses line ${F.usd(lv.value != null ? +lv.value : null)} (${lv.status.split(" — ")[0]}) and ${rp ? esc(rp.src) : "no reference price"}. Estimates for research, not betting advice.</div>`;
   if (fO || fU) { const last = M.oddsLog[M.oddsLog.length - 1]; if (!last || t - last.t >= 5) { M.oddsLog.push({t: Math.round(t), o: fO ? r2(O.impl) : null, u: fU ? r2(U.impl) : null, m: ou ? r2(ou.p) : null, px: rp ? r2(rp.v) : null}); if (M.oddsLog.length > 2000) M.oddsLog.splice(0, 200); } }
 }
@@ -1856,7 +1884,7 @@ function renderUnderdog(full) {
     $("ocr-stop").onclick = () => { OCR.stop(); renderUnderdog(true); };
     const NAMES = {line: "Over/Under line", price: "live price", over: "Over odds", under: "Under odds", cd: "countdown"};
     el.querySelectorAll("button[data-m]").forEach(b => b.onclick = () => { OCR.mode = b.dataset.m; $("ocr-modehint").textContent = `Now drag a box around the ${NAMES[OCR.mode]} in the preview.`; });
-    $("ocr-reset").onclick = async () => { OCR.rects = {line: null, cd: null, price: null, over: null, under: null}; OCR.reads = []; OCR.odds = {over: null, under: null}; OCR.oddsKind = {}; OCR.kindN = {}; OCR.oddsLock = {}; OCR.livePx = null; OCR.cd = null;
+    $("ocr-reset").onclick = async () => { OCR.rects = {line: null, cd: null, price: null, over: null, under: null}; OCR.reads = []; OCR.odds = {over: null, under: null}; OCR.oddsKind = {}; OCR.kindN = {}; OCR.oddsLock = {}; OCR.cache = new WeakMap(); OCR.speed = {}; OCR.livePx = null; OCR.cd = null;
       await Store.kvSet("ocrRects", OCR.rects); $("ocr-modehint").textContent = "All boxes cleared."; drawOcrPreview(); };
     $("ocr-fmt").value = OCR.fmt; $("ocr-fmt").onchange = async e => { OCR.fmt = e.target.value; OCR.odds = {over: null, under: null}; await Store.kvSet("oddsFmt", OCR.fmt); };
     const cv = $("ocr-ovl"), pos = e => { const b = cv.getBoundingClientRect(); return {x: Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)), y: Math.min(1, Math.max(0, (e.clientY - b.top) / b.height))}; };
