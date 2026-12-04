@@ -39,7 +39,7 @@ button:disabled{opacity:.5;cursor:default}
 .infobar{background:rgba(90,169,255,.1);border:1px solid rgba(90,169,255,.35);color:#b9dcff;padding:6px 12px;border-radius:8px;font-size:12px}
 .note{color:var(--muted);font-size:11px;margin-top:8px}.empty{color:var(--muted);padding:12px 0}
 .tf{display:flex;gap:2px;margin-bottom:6px;align-items:center;flex-wrap:wrap}.tf button{padding:3px 9px;font-size:12px}
-#chart{width:100%;cursor:crosshair;user-select:none}
+#chart{position:absolute;inset:0;cursor:crosshair;user-select:none}.chartcard{display:flex;flex-direction:column}#chartbox{position:relative;flex:1;min-height:430px}
 .cd{text-align:center}.cdt{font-size:40px;font-weight:700;font-family:var(--mono)}
 .bar{height:4px;background:var(--line);border-radius:2px;overflow:hidden}.bar>div{height:100%;background:var(--gold)}
 .big{font-size:46px;font-weight:800;text-align:center;padding:8px 0;border-radius:10px;margin-bottom:10px}
@@ -86,8 +86,8 @@ svg text{font-family:var(--mono)}
   <div class="tbar"><div class="row"><span class="muted">BTC/USD · Coinbase</span><span class="price" id="px">—</span><span class="small muted" id="pxsub"></span></div><div class="srcs" id="srcs"></div></div>
   <div id="warn"></div>
   <div class="gmain">
-    <div class="card"><div class="tf" id="tfs"></div><canvas id="chart"></canvas></div>
-    <div class="side"><div class="card" id="uline" style="border-color:#6d4bb5"></div><div class="card" id="cd"></div><div class="card" id="cur"></div></div>
+    <div class="card chartcard"><div class="tf" id="tfs"></div><div id="chartbox"><canvas id="chart"></canvas></div></div>
+    <div class="side"><div class="card" id="uline" style="border-color:#6d4bb5"></div><div class="card" id="cur"></div><div class="card" id="cd"></div></div>
   </div>
   <div class="g3"><div class="card" id="pred"></div><div class="card" id="perf"></div><div class="card" id="recent"></div></div>
   <div class="g3"><div class="card" id="strats"></div><div class="card" id="inds"></div><div class="card" id="book"></div></div>
@@ -1083,7 +1083,7 @@ function candlesFor(sec) {
   return [...out.values()].sort((a, b) => a.t - b.t).slice(-400);
 }
 function drawChart() {
-  const cv = $("chart"), W = cv.parentElement.clientWidth - 28, H = 430, dpr = devicePixelRatio || 1; cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + "px"; cv.style.height = H + "px";
+  const cv = $("chart"), W = cv.parentElement.clientWidth, H = Math.max(430, cv.parentElement.clientHeight), dpr = devicePixelRatio || 1; cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + "px"; cv.style.height = H + "px";
   const x = cv.getContext("2d"); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, H);
   $("tfnote").textContent = tf < 60 ? " sub-minute candles exist only since this page was opened" : "";
   const all = candlesFor(tf), n = Math.min(visible, all.length), endI = Math.max(n, all.length - offsetBars), D = all.slice(Math.max(0, endI - n), endI);
