@@ -88,7 +88,7 @@ svg text{font-family:var(--mono)}
   <div class="gmain">
     <div class="left"><div class="card"><div class="tf" id="tfs"></div><div id="chartbox"><canvas id="chart"></canvas></div></div>
     <div class="g3"><div class="card" id="pred"></div><div class="card" id="perf"></div><div class="card" id="recent"></div></div></div>
-    <div class="side"><div class="card" id="uline" style="border-color:#6d4bb5"></div><div class="card" id="cur"></div><div class="card" id="cd"></div></div>
+    <div class="side"><div class="card" id="uline" style="border-color:#6d4bb5"></div><div class="card" id="cur"></div><div class="card" id="quick"></div><div class="card" id="cd"></div></div>
   </div>
   <div class="g3"><div class="card" id="strats"></div><div class="card" id="inds"></div><div class="card" id="book"></div></div>
   <div class="g2"><div class="card" id="flow"></div><div class="card" id="extra"></div></div>
@@ -1255,7 +1255,7 @@ function renderLine() {
     ${lv.status === LS.EST || lv.status === LS.STALE ? "Not the official line: no public Underdog or Nadex feed exposes it. Use the Underdog tab to read it from your screen or type it in." : ""}
     Over wins only if the expiration value is above the line. Clock offset vs exchange: ${F.sg(clockOffset(), 2)} s.</div>`;
 }
-function renderLive() { renderTop(); renderLine(); renderPred(); renderCur(); }
+function renderLive() { renderTop(); renderLine(); renderPred(); renderCur(); renderQuick(); }
 function renderLiveSlow() { renderPerf(); renderRecent(); renderStrats(); renderInds(); renderBook(); renderFlow(); renderExtra(); drawChart(); }
 
 // --- small SVG charts ---
@@ -1390,6 +1390,38 @@ function bindCloud() {
 }
 
 
+// --- manual line / expiration-value entry (used on the Live and Underdog tabs) ---
+async function saveManual(t, lv, ev) {
+  if (!lv && !ev) return "Enter a line or a closing value.";
+  if (lv && toCents(lv) == null) return "Line must look like 91234.56"; if (ev && toCents(ev) == null) return "Closing value must look like 91234.56";
+  const r = getLine(t);
+  if (lv) { const c = centsStr(toCents(lv)); if (r.obsSrc === "OCR" && r.obs !== c) { r.corrected = true; r.ocrValue = r.obs; } Object.assign(r, {obs: c, obsSrc: "MANUAL", obsAt: r.obsAt ?? now(), manualAt: now()}); }
+  if (ev) Object.assign(r, {ev: centsStr(toCents(ev)), evAt: now()});
+  if (!r.win && now() >= t + 12) { const w = buildWin(t); if (w) r.win = w; }
+  await saveLine(r); return `Saved for ${F.hm(t)}–${F.hm(t + 300)}.`;
+}
+let quickRound = null;
+function renderQuick() { // built once; only the round list and the summary refresh, so typing isn't interrupted
+  const el = $("quick"); if (!el) return; const cs = lineStart(now());
+  if (!$("q-round")) {
+    el.innerHTML = `<h3>Enter Underdog line</h3><div class="form" style="margin-bottom:8px;grid-template-columns:1fr 1fr">
+      <label style="grid-column:1/-1">Round (CT)<select id="q-round"></select></label>
+      <label>Opening line (Over/Under)<input id="q-line" inputmode="decimal" placeholder="91234.56"></label>
+      <label>Closing value (expiration)<input id="q-ev" inputmode="decimal" placeholder="91240.12"></label></div>
+      <div class="row"><button class="primary" id="q-save">Save</button><span id="q-msg" class="small muted"></span></div><div id="q-sum" class="note"></div>`;
+    $("q-save").onclick = async () => { const t = +$("q-round").value; $("q-msg").textContent = await saveManual(t, $("q-line").value.trim(), $("q-ev").value.trim()); $("q-line").value = ""; $("q-ev").value = ""; renderQuick(); };
+    for (const id of ["q-line", "q-ev"]) $(id).addEventListener("keydown", e => { if (e.key === "Enter") $("q-save").click(); });
+  }
+  const sel = $("q-round");
+  if (quickRound !== cs && document.activeElement !== sel) {
+    const keep = sel.value && +sel.value !== quickRound ? sel.value : null; sel.innerHTML = "";
+    for (let k = 0; k < 12; k++) { const t = cs - k * 300; sel.insertAdjacentHTML("beforeend", `<option value="${t}">${F.hm(t)}–${F.hm(t + 300)}${k === 0 ? " (current)" : k === 1 ? " (previous)" : ""}</option>`); }
+    if (keep && sel.querySelector(`option[value="${keep}"]`)) sel.value = keep; quickRound = cs;
+  }
+  const r = Lines.get(+sel.value) || {}, o = r.obs || r.ev ? lineOutcome(r) : null;
+  $("q-sum").innerHTML = `${F.hm(+sel.value)} round: line ${r.obs ? `<b>${F.usd(+r.obs)}</b> (${r.obsSrc === "MANUAL" ? "entered" : "screen read"})` : "not entered"} · closing ${r.ev ? `<b>${F.usd(+r.ev)}</b>` : "not entered"}${o ? ` · <b class="${o.ou === "OVER" ? "up" : "down"}">${o.ou}</b>${o.verified ? "" : " (estimated)"}` : ""}`;
+}
+
 // --- Underdog tab: line sources, screen reading, manual entry, validation ---
 let ocrDrag = null;
 function lineRows() { return [...Lines.values()].sort((a, b) => b.t - a.t); }
@@ -1436,12 +1468,7 @@ function renderUnderdog(full) {
     cv.onmouseup = async () => { if (!ocrDrag) return; const {a, b} = ocrDrag, r = {x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y)}; ocrDrag = null;
       if (r.w > 0.005 && r.h > 0.005) { OCR.rects[OCR.mode || "line"] = r; OCR.reads = []; await Store.kvSet("ocrRects", OCR.rects); } OCR.mode = null; };
     const rs = $("man-round"); for (let k = 0; k < 24; k++) { const t = lineStart(now()) - k * 300; rs.insertAdjacentHTML("beforeend", `<option value="${t}">${F.dt(t)}${k === 0 ? " (current)" : ""}</option>`); }
-    $("man-save").onclick = async () => { const t = +rs.value, r = getLine(t), lv = $("man-line").value.trim(), ev = $("man-ev").value.trim(), msg = $("man-msg");
-      if (lv && toCents(lv) == null) { msg.textContent = "Line must look like 91234.56"; return; } if (ev && toCents(ev) == null) { msg.textContent = "Expiration value must look like 91234.56"; return; }
-      if (lv) { const c = centsStr(toCents(lv)); if (r.obsSrc === "OCR" && r.obs !== c) { r.corrected = true; r.ocrValue = r.obs; } Object.assign(r, {obs: c, obsSrc: "MANUAL", obsAt: r.obsAt ?? now(), manualAt: now()}); }
-      if (ev) Object.assign(r, {ev: centsStr(toCents(ev)), evAt: now()});
-      if (!r.win && now() >= t + 12) { const w = buildWin(t); if (w) r.win = w; }
-      await saveLine(r); msg.textContent = "Saved."; renderUnderdog(); };
+    $("man-save").onclick = async () => { $("man-msg").textContent = await saveManual(+rs.value, $("man-line").value.trim(), $("man-ev").value.trim()); renderUnderdog(); };
     $("ud-csv").onclick = () => { const cols = ["round_start_utc", "round_start_ct", "line", "line_source", "index_estimate", "abs_error", "exact_match", "detected_utc", "latency_s", "ocr_confidence", "corrected", "ocr_value", "est_expiration_value", "official_expiration_value", "over_under", "outcome_verified", "prediction", "prediction_prob", "prediction_correct"];
       const q = v => { const x = v == null ? "" : String(v); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
       const out = lineRows().map(r => { const o = lineOutcome(r), p = Preds.get(r.t); return [new Date(r.t * 1000).toISOString(), F.dt(r.t), r.obs, r.obs ? r.obsSrc : "", r.est, r.obs && r.est ? Math.abs(+r.obs - +r.est).toFixed(2) : "", r.obs && r.est ? toCents(r.obs) === toCents(r.est) : "",
