@@ -860,49 +860,83 @@ function tradeGate(t, rt, sec, lv, rp, mk) {
 const PT_EDGE = [[0, 0.02, "0–2%"], [0.02, 0.05, "2–5%"], [0.05, 0.1, "5–10%"], [0.1, 0.2, "10–20%"], [0.2, 99, "20%+"]];
 const PT_TIME = [[180, 301, "3–5 min left"], [60, 180, "1–3 min"], [20, 60, "20–60 s"], [0, 20, "last 20 s"]];
 const PT = {
-  on: false, start: 1000, bal: 1000, peak: 1000, maxDD: 0, trades: [], cells: {}, updatedAt: 0, lastAt: 0,
-  cfg: {minEdge: 0.03, kelly: 0.25, maxPct: 0.02, perRound: 3, gap: 30},
+  on: false, start: 1000, bal: 1000, peak: 1000, maxDD: 0, trades: [], cells: {}, updatedAt: 0, lastAt: 0, volRef: null, day: null, run: 1, runAt: 0, runs: [],
+  // Risk rules (see the Paper tab's "How stakes are sized"): edge is judged on a probability pulled part-way back toward the market's,
+  // low-payout favorites are skipped, stakes shrink when volatility is above normal or the balance is in a drawdown, and every cap is applied last.
+  cfg: {minEdge: 0.03, kelly: 0.25, maxPct: 0.02, perRound: 3, gap: 30, minMult: 1.5, haircut: 0.25, roundPct: 0.03, ddStop: 0.25, dayLoss: 0.05},
+  // how much of the model's disagreement with the market to distrust: the rule's haircut, plus more while few rounds have been scored
+  shrink() { return Math.min(0.9, this.cfg.haircut + 0.25 * 50 / (50 + (BL.rounds || 0))); },
+  pAdj(pc, pk) { return fin(pk) ? pk + (1 - this.shrink()) * (pc - pk) : pc; },
+  volMult(sig) { return fin(sig) && fin(this.volRef) && sig > this.volRef ? Math.max(0.25, this.volRef / sig) : 1; },
+  noteVol(sig) { if (fin(sig) && sig > 0) this.volRef = fin(this.volRef) ? 0.998 * this.volRef + 0.002 * sig : sig; }, // slow average (~3 h) of per-second volatility
+  dd() { const eq = this.equity(); return this.peak > 0 ? Math.max(0, (this.peak - eq) / this.peak) : 0; },
+  dayKey(t) { return new Date(t * 1000).toLocaleDateString("en-CA", {timeZone: TZ}); },
+  dayLoss(t) { const k = this.dayKey(t), eq = this.equity(); if (!this.day || this.day.d !== k) this.day = {d: k, eq0: eq}; return this.day.eq0 > 0 ? Math.max(0, (this.day.eq0 - eq) / this.day.eq0) : 0; },
   key(ev, T) { const e = PT_EDGE.findIndex(([a, b]) => ev >= a && ev < b), m = PT_TIME.findIndex(([a, b]) => T >= a && T < b); return e < 0 || m < 0 ? null : `${e}|${m}`; },
   cell(k) { return this.cells[k] = this.cells[k] || {n: 0, staked: 0, pnl: 0, wins: 0, cn: 0, cpnl: 0, cw: 0, cr: 0}; },
   // what the memory says about a spot: counterfactual $1 bets in the same edge/time bucket, shrunk toward zero until there are enough rounds
   judge(k) { const c = this.cells[k]; if (!c || c.cr < 5) return {explore: true, roi: null, n: c ? c.cn : 0, rounds: c ? c.cr : 0};
     const raw = c.cpnl / c.cn, roi = raw * c.cr / (c.cr + 10); return {explore: false, roi, raw, n: c.cn, rounds: c.cr, mult: Math.max(0.25, Math.min(2, 1 + 8 * roi))}; },
-  signal(pc, O, U, T) { // best side by expected value per $1 at the shown odds, with the memory's verdict
-    const evO = pc * O.dec - 1, evU = (1 - pc) * U.dec - 1, side = evO >= evU ? "over" : "under", ev = Math.max(evO, evU), d = side === "over" ? O.dec : U.dec, p = side === "over" ? pc : 1 - pc;
-    const k = this.key(ev, T); return {side, ev, d, p, k, j: k ? this.judge(k) : null}; },
+  signal(pc, O, U, T, pk) { // best side by expected value per $1 at the shown odds (judged on the cautious probability), with the memory's verdict
+    const pa = this.pAdj(pc, pk), mm = this.cfg.minMult || 1;
+    const S = ["over", "under"].map(side => { const d = side === "over" ? O.dec : U.dec, p = side === "over" ? pc : 1 - pc, pa1 = side === "over" ? pa : 1 - pa;
+      return {side, d, p, pa: pa1, ev: p * d - 1, evAdj: pa1 * d - 1, payOk: d >= mm}; });
+    const ok = S.filter(x => x.payOk), best = (ok.length ? ok : S).reduce((a, b) => b.evAdj > a.evAdj ? b : a);
+    const k = this.key(best.ev, T); return {...best, k, j: k ? this.judge(k) : null, other: S.find(x => x !== best)}; },
   async decide(t, rt, sec, pc, ou, mk, g, lv, rp) {
-    if (!g.ok) return {why: g.why, locked: g.locked}; const O = OCR.odds.over, U = OCR.odds.under, sg = this.signal(pc, O, U, ou.T), C = this.cfg;
-    if (sg.ev < C.minEdge) return {why: `no value: best is ${sg.side === "over" ? "Over" : "Under"} at ${F.sg(sg.ev * 100, 1)}% EV (needs ${F.n(C.minEdge * 100, 0)}%)`};
+    if (!g.ok) return {why: g.why, locked: g.locked}; const O = OCR.odds.over, U = OCR.odds.under, sg = this.signal(pc, O, U, ou.T, mk.p), C = this.cfg, nm = s => s === "over" ? "Over" : "Under";
+    const dl = this.dayLoss(t), dd = this.dd();
+    if (C.dayLoss > 0 && dl >= C.dayLoss) return {why: `daily loss limit: down ${F.pct(dl, 1)} today (limit ${F.pct(C.dayLoss, 0)}); trading resumes tomorrow (CT)`, halted: true};
+    if (C.ddStop > 0 && dd >= C.ddStop) return {why: `drawdown stop: ${F.pct(dd, 1)} below the peak (limit ${F.pct(C.ddStop, 0)}); this run ends once open trades settle`, halted: true};
+    const fav = [sg, sg.other].find(x => !x.payOk && x.ev >= C.minEdge); // a heavy favorite the bot would have liked: say why it is skipped
+    if (fav && sg.evAdj < C.minEdge) return {why: `skip: ${nm(fav.side)} pays only ${F.n(fav.d, 2)}x (risk $${F.n(1 / (fav.d - 1), 2)} to win $1); minimum payout is ${F.n(C.minMult, 2)}x`};
+    if (!sg.payOk) return {why: `skip: ${nm(sg.side)} pays only ${F.n(sg.d, 2)}x (risk $${F.n(1 / (sg.d - 1), 2)} to win $1); minimum payout is ${F.n(C.minMult, 2)}x`};
+    if (sg.evAdj < C.minEdge) return {why: `no value: best is ${nm(sg.side)} at ${F.sg(sg.evAdj * 100, 1)}% EV after the caution haircut (${F.sg(sg.ev * 100, 1)}% before; needs ${F.n(C.minEdge * 100, 0)}%)`};
     if (sg.j && !sg.j.explore && sg.j.roi <= 0) return {why: `memory says skip: ${PT_EDGE[+sg.k.split("|")[0]][2]} edges with ${PT_TIME[+sg.k.split("|")[1]][2]} returned ${F.sg(sg.j.raw * 100, 1)}% over ${sg.j.rounds} rounds`};
-    const mine = this.trades.filter(q => q.rt === rt); if (mine.length >= C.perRound) return {why: `round limit reached (${C.perRound} trades)`};
+    const mine = this.cur().filter(q => q.rt === rt); if (mine.length >= C.perRound) return {why: `round limit reached (${C.perRound} trades)`};
     if (mine.length && t - mine[mine.length - 1].at < C.gap) return {why: `spacing: next trade allowed ${Math.ceil(C.gap - (t - mine[mine.length - 1].at))} s from now`};
-    const kel = Math.max(0, (sg.p * sg.d - 1) / (sg.d - 1)) * C.kelly, mult = sg.j && !sg.j.explore ? sg.j.mult : 0.5;
-    const stake = Math.floor(Math.min(C.maxPct * this.bal, kel * this.bal) * mult * 100) / 100; if (stake < 1 || stake > this.bal) return {why: stake > this.bal ? "balance too low" : "stake under $1 at this edge"};
-    const q = {id: `${rt}-${sec}`, rt, sec, at: t, side: sg.side, dec: sg.d, raw: (sg.side === "over" ? O : U).raw, p: sg.p, pm: ou.p, pk: mk.p, ev: sg.ev, stake, k: sg.k, explore: !sg.j || sg.j.explore,
+    const rUsed = mine.reduce((a, q) => a + q.stake, 0), rLeft = C.roundPct > 0 ? C.roundPct * this.bal - rUsed : Infinity;
+    // Kelly on the cautious probability, then: memory verdict, volatility (smaller when the market moves faster than usual), drawdown (smaller as losses grow)
+    const kel = Math.max(0, (sg.pa * sg.d - 1) / (sg.d - 1)) * C.kelly, mem = sg.j && !sg.j.explore ? sg.j.mult : 0.5, vm = this.volMult(ou.sig), dm = C.ddStop > 0 ? Math.max(0.25, 1 - dd / C.ddStop) : 1;
+    const raw = kel * this.bal * mem * vm * dm, cap = Math.min(C.maxPct * this.bal, rLeft), stake = Math.floor(Math.min(raw, cap) * 100) / 100; // caps applied last, so nothing can exceed them
+    if (stake < 1 || stake > this.bal) return {why: stake > this.bal ? "balance too low" : rLeft < 1 ? `round risk limit reached (${F.pct(C.roundPct, 0)} of balance)` : "stake under $1 after the risk rules"};
+    const q = {id: `${rt}-${sec}`, rt, sec, at: t, side: sg.side, dec: sg.d, raw: (sg.side === "over" ? O : U).raw, p: sg.p, pa: sg.pa, pm: ou.p, pk: mk.p, ev: sg.ev, evAdj: sg.evAdj, stake, k: sg.k, explore: !sg.j || sg.j.explore, run: this.run,
+      volMult: Math.round(vm * 100) / 100, ddMult: Math.round(dm * 100) / 100, toWin: Math.round(stake * (sg.d - 1) * 100) / 100,
       line: String(lv.value), lineSt: lv.status, ref: rp.v, T: Math.round(ou.T), balBefore: this.bal, status: "open"};
     this.bal = Math.round((this.bal - stake) * 100) / 100; this.trades.push(q); await this.save();
-    return {why: `placed ${q.side === "over" ? "Over" : "Under"} ${F.usd(stake)} at ${q.raw} (EV ${F.sg(sg.ev * 100, 1)}%)${q.explore ? ", exploring" : ""}`, placed: q}; },
+    return {why: `placed ${nm(q.side)} ${F.usd(stake)} to win ${F.usd(q.toWin)} at ${q.raw} (EV ${F.sg(sg.evAdj * 100, 1)}% after haircut)${q.explore ? ", exploring" : ""}${vm < 1 ? `, volatility size ×${F.n(vm, 2)}` : ""}${dm < 1 ? `, drawdown size ×${F.n(dm, 2)}` : ""}`, placed: q}; },
   async settle(rt) {
     const r = Lines.get(rt), ev = r && (r.ev ?? r.evEst); if (!ev) return; let ch = false;
     for (const q of this.trades.filter(q => q.rt === rt && q.status === "open")) {
       const over = toCents(ev) > toCents(q.line), win = (q.side === "over") === over, pay = win ? Math.round(q.stake * q.dec * 100) / 100 : 0;
       Object.assign(q, {status: win ? "won" : "lost", evValue: String(ev), evSrc: r.ev ? "entered" : "estimated", payout: pay, pnl: Math.round((pay - q.stake) * 100) / 100, settledAt: now()});
       if (r.obs && toCents(r.obs) !== toCents(q.line)) q.note = `round line later shown as ${r.obs}; settled against the line at entry`;
-      this.bal = Math.round((this.bal + pay) * 100) / 100; const c = this.cell(q.k); c.n++; c.staked += q.stake; c.pnl += q.pnl; c.wins += win ? 1 : 0; ch = true; }
-    if (ch) { const eq = this.equity(); this.peak = Math.max(this.peak, eq); this.maxDD = Math.max(this.maxDD, (this.peak - eq) / this.peak); await this.save(); } },
-  async voidStale() { const t = now(); let ch = false; for (const q of this.trades) if (q.status === "open" && t - q.rt > 3600) { q.status = "void"; q.note = "no expiration value within an hour: stake returned"; this.bal = Math.round((this.bal + q.stake) * 100) / 100; ch = true; } if (ch) await this.save(); },
+      if ((q.run || 1) === this.run) this.bal = Math.round((this.bal + pay) * 100) / 100; const c = this.cell(q.k); c.n++; c.staked += q.stake; c.pnl += q.pnl; c.wins += win ? 1 : 0; ch = true; }
+    if (ch) { const eq = this.equity(); this.peak = Math.max(this.peak, eq); this.maxDD = Math.max(this.maxDD, (this.peak - eq) / this.peak); await this.save(); await this.checkRun(); } },
+  // A run ends when the money is effectively gone (too little left for a minimum trade) or the drawdown stop is hit, once nothing is open.
+  // Its numbers go into the run history on the Paper tab, a new run starts at the start balance, and the learned memory carries over.
+  busted() { if (this.trades.some(q => q.status === "open" && (q.run || 1) === this.run)) return null; const eq = this.equity();
+    if (eq < Math.max(10, 0.02 * this.start)) return "out of money"; if (this.cfg.ddStop > 0 && this.dd() >= this.cfg.ddStop) return `hit the ${F.pct(this.cfg.ddStop, 0)} drawdown stop`; return null; },
+  summary(reason) { const mine = this.trades.filter(q => (q.run || 1) === this.run), s = mine.filter(q => q.status === "won" || q.status === "lost"), st = s.reduce((a, q) => a + q.stake, 0), pnl = s.reduce((a, q) => a + q.pnl, 0);
+    return {run: this.run, from: this.runAt || (mine[0] ? mine[0].at : now()), to: now(), start: this.start, end: Math.round(this.equity() * 100) / 100, peak: this.peak, maxDD: Math.max(this.maxDD, this.dd()), trades: s.length,
+      wins: s.filter(q => q.status === "won").length, staked: Math.round(st * 100) / 100, pnl: Math.round(pnl * 100) / 100, roi: st ? pnl / st : null, reason}; },
+  async endRun(reason, start) { const rec = this.summary(reason); if (rec.trades || reason !== "reset") this.runs.push(rec); this.runs = this.runs.slice(-300);
+    const v = start || this.start; Object.assign(this, {run: this.run + 1, runAt: now(), start: v, bal: v, peak: v, maxDD: 0, day: null}); await this.save(); return rec; },
+  async checkRun() { const why = this.busted(); if (why) await this.endRun(why, 1000); },
+  async voidStale() { const t = now(); let ch = false; for (const q of this.trades) if (q.status === "open" && t - q.rt > 3600) { q.status = "void"; q.note = "no expiration value within an hour: stake returned"; this.bal = Math.round((this.bal + q.stake) * 100) / 100; ch = true; } if (ch) { await this.save(); await this.checkRun(); } },
   learnCounterfactual(proj, y) { // every tradable 5-second snapshot = a would-be $1 bet on its better side; this is most of what the memory learns from
     const seen = new Set(); for (const [sec, pm, pk, pc, ref, dO, dU, ok] of proj) { if (!ok || !fin(dO) || !fin(dU)) continue; const T = 300 - sec;
       const evO = pc * dO - 1, evU = (1 - pc) * dU - 1, side = evO >= evU ? "over" : "under", ev = Math.max(evO, evU); if (ev <= 0) continue;
       const k = this.key(ev, T); if (!k) continue; const win = (side === "over") === (y === 1), c = this.cell(k); c.cn++; c.cpnl += win ? (side === "over" ? dO : dU) - 1 : -1; c.cw += win ? 1 : 0; if (!seen.has(k)) { c.cr++; seen.add(k); } } },
-  equity() { return this.bal + this.trades.filter(q => q.status === "open").reduce((a, q) => a + q.stake, 0); },
-  stats() { const s = this.trades.filter(q => q.status === "won" || q.status === "lost"), n = s.length, pnl = s.reduce((a, q) => a + q.pnl, 0), st = s.reduce((a, q) => a + q.stake, 0);
+  cur() { return this.trades.filter(q => (q.run || 1) === this.run); }, // trades of the current run (older runs stay in the list and the CSV)
+  equity() { return this.bal + this.cur().filter(q => q.status === "open").reduce((a, q) => a + q.stake, 0); },
+  stats() { const s = this.cur().filter(q => q.status === "won" || q.status === "lost"), n = s.length, pnl = s.reduce((a, q) => a + q.pnl, 0), st = s.reduce((a, q) => a + q.stake, 0);
     const r = s.map(q => q.pnl / q.stake), m = n ? r.reduce((a, b) => a + b, 0) / n : 0, sd = n > 1 ? Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / (n - 1)) : null;
-    return {n, pnl, staked: st, roi: st ? pnl / st : null, wins: s.filter(q => q.status === "won").length, meanR: m, ci: sd != null ? [m - 1.96 * sd / Math.sqrt(n), m + 1.96 * sd / Math.sqrt(n)] : null, open: this.trades.filter(q => q.status === "open").length}; },
-  state() { return {on: this.on, start: this.start, bal: this.bal, peak: this.peak, maxDD: this.maxDD, trades: this.trades.slice(-1500), cells: this.cells, cfg: this.cfg, updatedAt: this.updatedAt}; },
+    return {n, pnl, staked: st, roi: st ? pnl / st : null, wins: s.filter(q => q.status === "won").length, meanR: m, ci: sd != null ? [m - 1.96 * sd / Math.sqrt(n), m + 1.96 * sd / Math.sqrt(n)] : null, open: this.cur().filter(q => q.status === "open").length}; },
+  state() { return {on: this.on, start: this.start, bal: this.bal, peak: this.peak, maxDD: this.maxDD, trades: this.trades.slice(-1500), cells: this.cells, cfg: this.cfg, volRef: this.volRef, day: this.day, run: this.run, runAt: this.runAt, runs: this.runs, updatedAt: this.updatedAt}; },
   load(st) { if (st) Object.assign(this, {...st, cfg: {...this.cfg, ...(st.cfg || {})}}); },
   async save() { this.updatedAt = Date.now(); await Store.kvSet("paper", this.state()); },
-  async reset(start) { Object.assign(this, {start, bal: start, peak: start, maxDD: 0, trades: []}); await this.save(); }, // keeps the learned memory (cells)
+  async reset(start) { for (const q of this.cur()) if (q.status === "open") Object.assign(q, {status: "void", note: "run reset by you while open"}); await this.endRun("reset", start); }, // keeps the learned memory (cells)
 };
 
 let lastProj = 0;
@@ -913,7 +947,8 @@ async function projTick() { // every 5 s during a round with a known line: recor
   const pc = BL.pred(ou.p, mk.p, ou.T), r = getLine(rt), q4 = v => Math.round(v * 1e4) / 1e4; r.proj = r.proj || [];
   const g = tradeGate(t, rt, sec, lv, rp, mk), O = OCR.odds.over, U = OCR.odds.under;
   r.proj.push([sec, q4(ou.p), fin(mk.p) ? q4(mk.p) : null, q4(pc), r2(rp.v), g.ok ? O.dec : null, g.ok ? U.dec : null, g.ok ? 1 : 0]); r.projLine = r.projLine || String(lv.value);
-  M.projNow = {rt, sec, at: t, pm: ou.p, pk: mk.p, pc, why: mk.why, both: mk.both, line: +lv.value, lineSt: lv.status, ref: rp.v, refSrc: rp.src, T: ou.T, gate: g, sig: g.ok ? PT.signal(pc, O, U, ou.T) : null};
+  M.projNow = {rt, sec, at: t, pm: ou.p, pk: mk.p, pc, why: mk.why, both: mk.both, line: +lv.value, lineSt: lv.status, ref: rp.v, refSrc: rp.src, T: ou.T, gate: g, sig: g.ok ? PT.signal(pc, O, U, ou.T, mk.p) : null};
+  PT.noteVol(ou.sig);
   if (PT.on) M.projNow.act = await PT.decide(t, rt, sec, pc, ou, mk, g, lv, rp);
   await saveLine(r);
 }
@@ -1590,26 +1625,42 @@ function renderPaper(full) {
     el.innerHTML = `<h2>Paper trading <span class="small muted">fictional balance · nothing is ever placed on Underdog</span></h2>
       <div id="pt-static" class="card"><div class="row"><button id="pt-toggle" class="primary"></button>
         <label class="small muted">Start balance <input id="pt-start" type="number" min="10" step="10" style="width:100px" value="${PT.start}"></label><button id="pt-reset">Reset balance</button>
-        <span class="small muted">Reset clears the balance and trade list but keeps what the bot has learned.</span></div>
+        <span class="small muted">Reset ends this run (it goes into the run history below) and starts a new one; what the bot has learned is kept.</span></div>
         <div class="form" style="margin-top:10px"><label>Minimum edge (EV per $1, %)<input id="pt-edge" type="number" step="0.5" value="${C.minEdge * 100}"></label>
           <label>Kelly fraction<input id="pt-kelly" type="number" step="0.05" min="0" max="1" value="${C.kelly}"></label>
           <label>Max stake (% of balance)<input id="pt-max" type="number" step="0.5" min="0.1" value="${C.maxPct * 100}"></label>
           <label>Max trades per round<input id="pt-per" type="number" min="1" max="20" value="${C.perRound}"></label>
-          <label>Seconds between trades<input id="pt-gap" type="number" min="5" value="${C.gap}"></label></div>
+          <label>Seconds between trades<input id="pt-gap" type="number" min="5" value="${C.gap}"></label>
+          <label>Minimum payout (x)<input id="pt-mult" type="number" step="0.05" min="1.01" value="${C.minMult}"></label>
+          <label>Caution haircut (% of edge vs market)<input id="pt-hair" type="number" step="5" min="0" max="90" value="${Math.round(C.haircut * 100)}"></label>
+          <label>Max risk per round (% of balance)<input id="pt-round" type="number" step="0.5" min="0.1" value="${C.roundPct * 100}"></label>
+          <label>Drawdown stop (% below peak)<input id="pt-dd" type="number" step="1" min="0" value="${C.ddStop * 100}"></label>
+          <label>Daily loss limit (%)<input id="pt-day" type="number" step="1" min="0" value="${C.dayLoss * 100}"></label></div>
+        <details class="small muted" style="margin-top:6px"><summary>How stakes are sized</summary>
+          <p>1. <b>Edge after a caution haircut.</b> The bot's probability is pulled part-way back toward the probability in Underdog's odds (the haircut, plus extra while fewer projections have been scored) and the trade still needs the minimum EV. Kelly sizing with an estimated probability overbets; shrinking it is the standard fix (Baker &amp; McHale 2013).</p>
+          <p>2. <b>No heavy favorites.</b> A side paying under the minimum payout is skipped (1.50x = risk $2 to win $1). At low multipliers a 2–3 point probability error wipes out the edge, and favorites are where a small win costs a big stake.</p>
+          <p>3. <b>Fractional Kelly.</b> Kelly fraction (default ¼) keeps most of the growth with much smaller swings (MacLean, Thorp &amp; Ziemba 2010).</p>
+          <p>4. <b>Volatility scaling.</b> When BTC is moving faster than its ~3-hour average, stakes shrink in proportion (down to ¼) (Moreira &amp; Muir 2017).</p>
+          <p>5. <b>Drawdown control.</b> Stakes shrink in a straight line as the balance falls below its peak and stop at the drawdown stop (Grossman &amp; Zhou 1993); trading also pauses for the rest of the day after the daily loss limit.</p>
+          <p>6. <b>Hard caps last.</b> No single stake above the max stake %, and no more than the max risk per round across all trades in one round.</p></details>
         <div class="row"><button id="pt-save">Save rules</button><button id="pt-csv">Export trades CSV</button><span class="small muted" id="pt-msg"></span></div></div>
       <div id="pt-live" style="display:flex;flex-direction:column;gap:12px"></div>`;
     const tg = () => { $("pt-toggle").textContent = PT.on ? "Stop paper trading" : "Start paper trading"; };
     tg(); $("pt-toggle").onclick = async () => { PT.on = !PT.on; await PT.save(); tg(); renderPaper(); };
-    $("pt-reset").onclick = async () => { const v = +$("pt-start").value; if (!(v >= 10)) { $("pt-msg").textContent = "Start balance must be at least $10."; return; } await PT.reset(v); $("pt-msg").textContent = `Balance reset to ${F.usd(v)}; learned memory kept.`; renderPaper(); };
+    $("pt-reset").onclick = async () => { const v = +$("pt-start").value; if (!(v >= 10)) { $("pt-msg").textContent = "Start balance must be at least $10."; return; } await PT.reset(v); $("pt-msg").textContent = `New run #${PT.run} at ${F.usd(v)}; the old run is in the run history and learned memory is kept.`; renderPaper(); };
     $("pt-save").onclick = async () => { const n = (id, lo, hi) => { const v = +$(id).value; return fin(v) && v >= lo && v <= hi ? v : null; };
-      const e = n("pt-edge", 0, 100), k = n("pt-kelly", 0, 1), m = n("pt-max", 0.1, 100), pr = n("pt-per", 1, 20), g = n("pt-gap", 5, 300);
-      if ([e, k, m, pr, g].some(v => v == null)) { $("pt-msg").textContent = "Check the values: one is out of range."; return; }
-      Object.assign(PT.cfg, {minEdge: e / 100, kelly: k, maxPct: m / 100, perRound: Math.round(pr), gap: g}); await PT.save(); $("pt-msg").textContent = "Rules saved."; };
-    $("pt-csv").onclick = () => { const cols = ["id", "round_ct", "sec", "side", "raw", "dec", "p", "pm", "pk", "ev", "stake", "line", "lineSt", "ref", "status", "evValue", "payout", "pnl", "balBefore", "explore", "note"];
+      const e = n("pt-edge", 0, 100), k = n("pt-kelly", 0, 1), m = n("pt-max", 0.1, 100), pr = n("pt-per", 1, 20), g = n("pt-gap", 5, 300),
+        mu = n("pt-mult", 1.01, 100), hc = n("pt-hair", 0, 90), ro = n("pt-round", 0.1, 100), dd = n("pt-dd", 0, 100), dy = n("pt-day", 0, 100);
+      if ([e, k, m, pr, g, mu, hc, ro, dd, dy].some(v => v == null)) { $("pt-msg").textContent = "Check the values: one is out of range."; return; }
+      Object.assign(PT.cfg, {minEdge: e / 100, kelly: k, maxPct: m / 100, perRound: Math.round(pr), gap: g, minMult: mu, haircut: hc / 100, roundPct: ro / 100, ddStop: dd / 100, dayLoss: dy / 100}); await PT.save(); $("pt-msg").textContent = "Rules saved."; };
+    $("pt-csv").onclick = () => { const cols = ["run", "id", "round_ct", "sec", "side", "raw", "dec", "p", "pa", "pm", "pk", "ev", "evAdj", "stake", "toWin", "volMult", "ddMult", "line", "lineSt", "ref", "status", "evValue", "payout", "pnl", "balBefore", "explore", "note"];
       const q = v => { const x = v == null ? "" : String(v); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
-      download(`paper_trades_${new Date().toISOString().slice(0, 10)}.csv`, [cols.join(","), ...PT.trades.map(t => cols.map(c => q(c === "round_ct" ? F.dt(t.rt) : c === "ev" ? (typeof t.ev === "number" ? t.ev.toFixed(4) : "") : t[c])).join(","))].join("\n"), "text/csv"); };
+      download(`paper_trades_${new Date().toISOString().slice(0, 10)}.csv`, [cols.join(","), ...PT.trades.map(t => cols.map(c => q(c === "run" ? (t.run || 1) : c === "round_ct" ? F.dt(t.rt) : c === "ev" ? (typeof t.ev === "number" ? t.ev.toFixed(4) : "") : t[c])).join(","))].join("\n"), "text/csv"); };
   }
-  const st = PT.stats(), eq = PT.equity(), P = M.projNow, done = PT.trades.filter(q => q.status === "won" || q.status === "lost");
+  const st = PT.stats(), eq = PT.equity(), P = M.projNow, done = PT.cur().filter(q => q.status === "won" || q.status === "lost");
+  const R = PT.runs, rAll = [...R].reverse(), busts = R.filter(r => r.reason !== "reset").length, cur = PT.summary("running");
+  const runRow = (r, live) => `<tr${live ? ' class="muted"' : ""}><td>#${r.run}${live ? " (now)" : ""}</td><td>${F.dt(r.from)}</td><td>${live ? "—" : F.dt(r.to)}</td><td>${r.trades}</td><td>${r.trades ? F.pct(r.wins / r.trades, 0) : "—"}</td><td>${F.usd(r.staked)}</td>
+    <td class="${r.pnl > 0 ? "up" : r.pnl < 0 ? "down" : ""}">${F.sg(r.pnl, 2)}</td><td>${r.roi != null ? F.sg(r.roi * 100, 1) + "%" : "—"}</td><td>${F.usd(r.start)} → ${F.usd(r.end)}</td><td>${F.pct(r.maxDD, 1)}</td><td>${live ? "running" : r.reason === "reset" ? "reset by you" : `<span class="down">${esc(r.reason)}</span>`}</td></tr>`;
   let b = PT.start; const curve = [{t: 0, v: PT.start}, ...done.map((q, i) => ({t: i + 1, v: (b += q.pnl)}))];
   const cellRows = PT_TIME.map(([, , tl], mi) => PT_EDGE.map(([, , el], ei) => { const c = PT.cells[`${ei}|${mi}`]; if (!c || !(c.cn || c.n)) return ""; const j = PT.judge(`${ei}|${mi}`);
     return `<tr><td>${el}</td><td>${tl}</td><td>${c.cr}</td><td>${c.cn}</td><td class="${c.cn ? (c.cpnl >= 0 ? "up" : "down") : ""}">${c.cn ? F.sg(c.cpnl / c.cn * 100, 1) + "%" : "—"}</td><td>${c.cn ? F.pct(c.cw / c.cn, 0) : "—"}</td><td>${c.n}</td><td class="${c.pnl >= 0 ? "up" : "down"}">${c.n ? F.sg(c.pnl, 2) : "—"}</td>
@@ -1620,12 +1671,15 @@ function renderPaper(full) {
       <div class="stat"><label>Return on stakes</label><b class="${st.roi > 0 ? "up" : st.roi < 0 ? "down" : ""}">${st.roi != null ? F.sg(st.roi * 100, 1) + "%" : "—"}</b><small>${st.ci ? `95% CI ${F.sg(st.ci[0] * 100, 0)}% to ${F.sg(st.ci[1] * 100, 0)}% per trade` : "needs 2+ trades"}</small></div>
       <div class="stat"><label>Max drawdown</label><b>${F.pct(PT.maxDD, 1)}</b><small>peak ${F.usd(PT.peak)}</small></div>
       <div class="stat"><label>Status</label><b style="font-size:15px">${PT.on ? '<span class="up">Running</span>' : '<span class="muted">Stopped</span>'}</b><small>${P && P.act ? esc(P.act.why) : P && P.gate && !P.gate.ok ? esc(P.gate.why) : PT.on ? "waiting for the next 5-second projection" : "start it above"}</small></div></div>
-    <div class="g2"><div class="card"><h3>Balance after each settled trade</h3>${curve.length > 1 ? lineSVG([{c: "#f0b90b", n: "balance", pts: curve}], {h: 200, ref: PT.start, yf: v => "$" + v.toFixed(0), xf: v => `trade ${v}`, w: 620}) : '<div class="empty">No settled trades yet.</div>'}
+    <div class="card" id="pt-runs"><h3>Runs <span class="muted small">${R.length} finished · ${busts} ended by losses · current run #${PT.run}</span></h3>
+      <div class="scroll"><table><tr><th>Run</th><th>Started</th><th>Ended</th><th>Trades</th><th>Won</th><th>Staked</th><th>P&amp;L</th><th>Return on stakes</th><th>Balance</th><th>Max drawdown</th><th>How it ended</th></tr>${runRow(cur, true)}${rAll.map(r => runRow(r)).join("")}</table></div>
+      <div class="note">A run ends when the balance is too low for a minimum trade or it hits the drawdown stop (once its open trades settle). It is recorded here and a new run starts at $1,000. What the bot has learned (memory and projection weights) carries over to every new run.</div></div>
+    <div class="g2"><div class="card"><h3>Balance after each settled trade (run #${PT.run})</h3>${curve.length > 1 ? lineSVG([{c: "#f0b90b", n: "balance", pts: curve}], {h: 200, ref: PT.start, yf: v => "$" + v.toFixed(0), xf: v => `trade ${v}`, w: 620}) : '<div class="empty">No settled trades yet.</div>'}
         ${st.ci && st.ci[0] > 0 ? '<div class="note up">Average return per trade is above zero at 95% confidence.</div>' : st.n >= 2 ? '<div class="note">Not yet distinguishable from luck: the 95% interval for return per trade still includes zero.</div>' : ""}</div>
       <div class="card"><h3>What the bot has learned (strategy memory)</h3><div class="scroll"><table><tr><th>Edge</th><th>Time left</th><th>Rounds</th><th>Spots</th><th>Return / $1</th><th>Win</th><th>Paper trades</th><th>Paper P&amp;L</th><th>Policy</th></tr>${cellRows || '<tr><td colspan="9" class="muted">Fills in as rounds settle with odds on screen.</td></tr>'}</table></div>
         <div class="note">"Spots" are every 5-second moment the odds were tradable and the bot saw value, scored as if $1 had been bet; this is most of what it learns from, so it doesn't need to lose money to learn. Buckets with fewer than 5 rounds are traded at half size to explore; afterwards a bucket is traded only if its shrunk return is positive. The same memory drives the "value" line on the Live projection card when paper trading is off. Projection weights: model ${F.n(BL.w[0], 2)}, market ${F.n(BL.w[1], 2)}, time-left terms ${F.n(BL.w[2], 2)} / ${F.n(BL.w[3], 2)}.</div></div></div>
-    <div class="card"><h3>Trades</h3><div class="scroll tall"><table><tr><th>Round</th><th>At</th><th>Side</th><th>Odds</th><th>P(win)</th><th>EV</th><th>Stake</th><th>Line</th><th>Result</th><th>P&amp;L</th></tr>${PT.trades.slice(-150).reverse().map(q => `<tr><td>${F.hm(q.rt)}</td><td>${300 - q.T} s</td><td class="${q.side === "over" ? "up" : "down"}">${q.side === "over" ? "OVER" : "UNDER"}${q.explore ? ' <span class="muted small">explore</span>' : ""}</td><td>${esc(q.raw)}</td><td>${F.pct(q.p, 1)}</td><td>${typeof q.ev === "number" ? F.sg(q.ev * 100, 1) + "%" : "—"}</td><td>${F.usd(q.stake)}</td><td>${F.usd(+q.line)}</td>
-      <td>${q.status === "open" ? '<span class="muted">open</span>' : q.status === "void" ? `<span class="muted" title="${esc(q.note || "")}">void</span>` : `<span class="pill ${q.status === "won" ? "up-bg" : "down-bg"}" title="${esc(q.note || "")}">${q.status}</span>`}</td><td class="${q.pnl > 0 ? "up" : q.pnl < 0 ? "down" : ""}">${q.pnl != null ? F.sg(q.pnl, 2) : "—"}</td></tr>`).join("") || '<tr><td colspan="10" class="muted">No trades yet.</td></tr>'}</table></div>
+    <div class="card"><h3>Trades (run #${PT.run}; every run is in the CSV)</h3><div class="scroll tall"><table><tr><th>Round</th><th>At</th><th>Side</th><th>Odds</th><th>P(win)</th><th>EV</th><th>Stake</th><th>To win</th><th>Line</th><th>Result</th><th>P&amp;L</th></tr>${PT.cur().slice(-150).reverse().map(q => `<tr><td>${F.hm(q.rt)}</td><td>${300 - q.T} s</td><td class="${q.side === "over" ? "up" : "down"}">${q.side === "over" ? "OVER" : "UNDER"}${q.explore ? ' <span class="muted small">explore</span>' : ""}</td><td>${esc(q.raw)}</td><td>${F.pct(q.p, 1)}</td><td>${typeof q.ev === "number" ? F.sg((q.evAdj ?? q.ev) * 100, 1) + "%" : "—"}</td><td>${F.usd(q.stake)}</td><td>${F.usd(q.toWin ?? q.stake * (q.dec - 1))}</td><td>${F.usd(+q.line)}</td>
+      <td>${q.status === "open" ? '<span class="muted">open</span>' : q.status === "void" ? `<span class="muted" title="${esc(q.note || "")}">void</span>` : `<span class="pill ${q.status === "won" ? "up-bg" : "down-bg"}" title="${esc(q.note || "")}">${q.status}</span>`}</td><td class="${q.pnl > 0 ? "up" : q.pnl < 0 ? "down" : ""}">${q.pnl != null ? F.sg(q.pnl, 2) : "—"}</td></tr>`).join("") || '<tr><td colspan="11" class="muted">No trades in this run yet.</td></tr>'}</table></div>
       <div class="note">Trades use the odds shown on your screen at that moment; real availability and timing may differ. A trade is never placed while either odds box shows anything but a clean number (Underdog's lock icon pauses it), when the line is only estimated, or when the odds are more than 2.5 s old. Settled against the round's expiration value (entered, or estimated from the index when none is entered).</div></div>`;
 }
 function renderProj() {
@@ -1642,7 +1696,7 @@ function renderProj() {
     ${rows.length > 1 ? `<div style="margin-top:6px">${lineSVG(ser, {h: 90, ref: 50, w: Math.max(260, (el.clientWidth || 380) - 30), yf: v => v.toFixed(0) + "%", xf: v => `${Math.round(300 - v)} s left`})}<div class="small muted">P(Over) this round; dashed line = 50%</div></div>` : ""}
     ${(() => { const g = P.gate || {}, sg = P.sig, a = P.act; const st = PT.stats();
       const line = PT.on ? `<b>Paper</b> ${F.usd(PT.equity())} <span class="${PT.equity() >= PT.start ? "up" : "down"}">(${F.sg((PT.equity() / PT.start - 1) * 100, 1)}%)</span> · ${st.n} settled${st.open ? ` · ${st.open} open` : ""}` : `<span class="muted">Paper trading off</span>`;
-      const why = g.locked ? `<span class="down">🔒 ${esc(g.why)}</span>` : a ? esc(a.why) : !g.ok ? esc(g.why || "") : sg ? `${sg.ev > 0 ? "Value" : "No value"}: ${sg.side === "over" ? "Over" : "Under"} ${F.sg(sg.ev * 100, 1)}% EV${sg.j && !sg.j.explore ? ` · memory ${F.sg(sg.j.raw * 100, 1)}% in ${sg.j.rounds} similar rounds` : " · memory still learning"}` : "";
+      const why = g.locked ? `<span class="down">🔒 ${esc(g.why)}</span>` : a ? esc(a.why) : !g.ok ? esc(g.why || "") : sg ? `${sg.evAdj > 0 && sg.payOk ? "Value" : "No value"}: ${sg.side === "over" ? "Over" : "Under"} ${F.sg(sg.evAdj * 100, 1)}% EV after haircut${sg.payOk ? "" : ` (pays ${F.n(sg.d, 2)}x, under the ${F.n(PT.cfg.minMult, 2)}x minimum)`}${sg.j && !sg.j.explore ? ` · memory ${F.sg(sg.j.raw * 100, 1)}% in ${sg.j.rounds} similar rounds` : " · memory still learning"}` : "";
       return `<div style="margin-top:8px;padding:8px;border:1px solid var(--line);border-radius:8px" class="small">${line}<div style="margin-top:3px">${why}</div></div>`; })()}
     <div class="note">${fin(P.pk) ? `Weighs the model against Underdog's odds${P.both ? " (margin removed)" : " (one side only, margin estimated)"}.` : `Model only: ${esc(P.why || "no odds")}.`}
       ${n ? `Scored so far (${BL.rounds} rounds, ${n} projections with odds): Brier projection ${F.n(sm("bc"), 3)} · model ${F.n(sm("bm"), 3)} · market ${F.n(sm("bk"), 3)} (lower is better).` : "Weights start 50/50 and are learned from each settled round."} Recorded as made, never edited. Research only, not betting advice.</div>`;

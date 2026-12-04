@@ -57,7 +57,7 @@ async def main():
         async with pg.expect_download() as d: await pg.click("#pt-csv")
         print("csv:", (await d.value).suggested_filename)
         cells_before = await pg.evaluate("Object.keys(__btc.PT.cells).length"); await pg.fill("#pt-start", "500"); await pg.click("#pt-reset"); await pg.wait_for_timeout(300)
-        r2 = await pg.evaluate("({bal: __btc.PT.bal, n: __btc.PT.trades.length, cells: Object.keys(__btc.PT.cells).length})"); print("reset:", r2); assert r2["bal"] == 500 and r2["n"] == 0 and r2["cells"] == cells_before
+        r2 = await pg.evaluate("({bal: __btc.PT.bal, n: __btc.PT.cur().length, all: __btc.PT.trades.length, runs: __btc.PT.runs.length, cells: Object.keys(__btc.PT.cells).length})"); print("reset:", r2); assert r2["bal"] == 500 and r2["n"] == 0 and r2["all"] > 0 and r2["runs"] == 1 and r2["cells"] == cells_before
         await pg.screenshot(path="/tmp/sweep/paper.png", full_page=True)
         await pg.reload(); await pg.wait_for_timeout(2000)
         r3 = await pg.evaluate("({on: __btc.PT.on, bal: __btc.PT.bal, cells: Object.keys(__btc.PT.cells).length, w: __btc.BL.w})"); print("after reload:", r3); assert r3["on"] and r3["bal"] == 500 and r3["cells"] == cells_before
