@@ -659,20 +659,77 @@ const toCents = v => { if (v == null) return null; const m = /^(\d+)(?:\.(\d{1,2
 const centsStr = c => c == null ? null : `${c / 100n}.${String(c % 100n).padStart(2, "0")}`;
 const roundStr = x => fin(x) ? centsStr(BigInt(Math.round(x * 100))) : null;
 M.idx = [];
-function idxNow() { const v = [], used = []; for (const n of IDX_SRC) if (fresh(n)) { const s = M.src[n]; if (s.bid && s.ask && s.ask > s.bid) { v.push((s.bid + s.ask) / 2); used.push(n); } }
-  return v.length ? {v: medianAvg(v), n: v.length, used} : null; }
+function idxNow() { const v = [], used = [], mids = {}; for (const n of IDX_SRC) if (fresh(n)) { const s = M.src[n]; if (s.bid && s.ask && s.ask > s.bid) { const m = (s.bid + s.ask) / 2; v.push(m); used.push(n); mids[n] = m; } }
+  return v.length ? {v: medianAvg(v), n: v.length, used, mids} : null; }
 function idxTick() { const sec = Math.floor(now()), last = M.idx[M.idx.length - 1]; if (last && last.s === sec) return; const e = idxNow();
-  if (e) { M.idx.push({s: sec, v: e.v, n: e.n}); if (M.idx.length > 7200) M.idx.splice(0, 600); } }
+  if (e) { M.idx.push({s: sec, v: e.v, n: e.n, m: e.mids}); if (M.idx.length > 7200) M.idx.splice(0, 600); } }
+function sampleAt(sec) { for (let i = M.idx.length - 1; i >= 0; i--) { const x = M.idx[i]; if (x.s <= sec) return sec - x.s <= 1 ? x : null; } return null; }
+const r2 = v => fin(v) ? Math.round(v * 100) / 100 : null;
+// Per-round price window kept for learning: index median for -30..+10 s and each exchange's mid for -10..+5 s around the round start.
+function buildWin(rt) {
+  const idx = []; let got = 0; for (let k = -30; k <= 10; k++) { const x = sampleAt(rt + k); idx.push(x ? r2(x.v) : null); if (x) got++; }
+  if (got < 10) return null;
+  const ex = {}; for (const e of IDX_SRC) { ex[e] = []; for (let o = -10; o <= 5; o++) { const x = sampleAt(rt + o); ex[e].push(x && x.m && fin(x.m[e]) ? r2(x.m[e]) : null); } }
+  return {idx, ex};
+}
+function solveLin(A, b) { // Gaussian elimination with partial pivoting
+  const n = b.length, M_ = A.map((row, i) => [...row, b[i]]);
+  for (let c = 0; c < n; c++) { let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(M_[r][c]) > Math.abs(M_[p][c])) p = r; [M_[c], M_[p]] = [M_[p], M_[c]];
+    if (Math.abs(M_[c][c]) < 1e-12) continue; for (let r = 0; r < n; r++) if (r !== c) { const f = M_[r][c] / M_[c][c]; for (let k = c; k <= n; k++) M_[r][k] -= f * M_[c][k]; } }
+  return M_.map((row, i) => Math.abs(row[i]) < 1e-12 ? 0 : row[n] / row[i]);
+}
+// ---- learns the line from the lines you enter (or screen-read): timing offset, constant bias, per-exchange weights ----
+const OFFS = Array.from({length: 16}, (_, i) => i - 10);
+const LL = {
+  m: null,
+  samples() { return [...Lines.values()].filter(r => r.obs && r.win && r.win.ex).sort((a, b) => a.t - b.t); },
+  midsAt(r, o) { const out = {}; for (const e of IDX_SRC) { const a = r.win.ex[e], v = a ? a[o + 10] : null; if (fin(v)) out[e] = v; } return out; },
+  medAt(r, o) { const v = Object.values(this.midsAt(r, o)); return v.length ? medianAvg(v) : NaN; },
+  fitLin(rows, o) { // (line - median) = b + sum_e w_e * (mid_e - median), ridge-shrunk toward the plain median
+    const d = IDX_SRC.length + 1, A = Array.from({length: d}, () => new Array(d).fill(0)), bv = new Array(d).fill(0);
+    for (const r of rows) { const mids = this.midsAt(r, o), med = this.medAt(r, o); if (!fin(med)) continue;
+      const x = [1, ...IDX_SRC.map(e => fin(mids[e]) ? mids[e] - med : 0)], y = +r.obs - med;
+      for (let i = 0; i < d; i++) { bv[i] += x[i] * y; for (let j = 0; j < d; j++) A[i][j] += x[i] * x[j]; } }
+    const lam = Math.max(1, rows.length * 0.5); for (let i = 1; i < d; i++) A[i][i] += lam;
+    const c = solveLin(A, bv); return {b: c[0], w: c.slice(1)};
+  },
+  pred(lin, mids, med) { let p = med + lin.b; IDX_SRC.forEach((e, i) => { if (fin(mids[e])) p += lin.w[i] * (mids[e] - med); }); return p; },
+  mae(rows, f) { const e = rows.map(f).filter(fin).map(Math.abs); return e.length ? e.reduce((a, b) => a + b, 0) / e.length : NaN; },
+  fit() {
+    const S = this.samples(), n = S.length, res = {n, need: 20, fitAt: now()};
+    // delay: when did the index actually pass through the line's value, relative to the round start?
+    const cross = [];
+    for (const r of S) { const a = r.win.idx, L = +r.obs; if (!a) continue; let best = null;
+      for (let i = 1; i < a.length; i++) { const p = a[i - 1], q = a[i]; if (!fin(p) || !fin(q)) continue;
+        if ((p - L) * (q - L) <= 0) { const off = (i - 1) - 30 + (q === p ? 0 : (L - p) / (q - p)); if (best == null || Math.abs(off) < Math.abs(best)) best = off; } }
+      if (best != null) cross.push(best); }
+    cross.sort((x, y) => x - y);
+    res.cross = cross.length ? {n: cross.length, of: n, med: cross[Math.floor(cross.length / 2)], q1: cross[Math.floor(cross.length * 0.25)], q3: cross[Math.floor(cross.length * 0.75)]} : null;
+    res.byOff = OFFS.map(o => { const sg = S.map(r => +r.obs - this.medAt(r, o)).filter(fin); return {o, n: sg.length, mae: sg.length ? sg.reduce((a, b) => a + Math.abs(b), 0) / sg.length : NaN, bias: sg.length ? medianAvg(sg) : NaN}; });
+    if (n < 20) { this.m = {...res, adopted: false, reason: `needs ${20 - n} more rounds with an entered or screen-read line (recorded since this update)`}; return this.m; }
+    const cut = Math.floor(n * 0.7), tr = S.slice(0, cut), te = S.slice(cut);
+    let off = -1, bestE = Infinity;
+    for (const o of OFFS) { const e = this.mae(tr, r => +r.obs - this.medAt(r, o)), k = tr.filter(r => fin(this.medAt(r, o))).length; if (k >= 0.8 * tr.length && e < bestE) { bestE = e; off = o; } }
+    const lin = this.fitLin(tr, off);
+    const maeBase = this.mae(te, r => +r.obs - this.medAt(r, -1)), maeL = this.mae(te, r => +r.obs - this.pred(lin, this.midsAt(r, off), this.medAt(r, off)));
+    const adopted = fin(maeL) && fin(maeBase) && maeL < maeBase * 0.95, all = this.fitLin(S, off);
+    this.m = {...res, off, w: all.w, b: all.b, maeBase, maeL, testN: te.length, adopted,
+      reason: adopted ? "" : "the learned correction didn't beat the plain estimate on the held-out rounds, so it isn't used yet"};
+    return this.m;
+  },
+  estimate(rt) { const m = this.m; if (!m || !m.adopted) return null; const x = sampleAt(rt + m.off); if (!x || !x.m) return null; const v = Object.values(x.m); return v.length ? this.pred(m, x.m, medianAvg(v)) : null; },
+  live() { const m = this.m, ix = idxNow(); if (!m || !m.adopted || !ix) return null; return this.pred(m, ix.mids, ix.v); },
+};
 function idxAt(sec) { for (let i = M.idx.length - 1; i >= 0; i--) if (M.idx[i].s <= sec) return sec - M.idx[i].s <= 3 ? M.idx[i] : null; return null; }
 function idxAvg(lo, hi) { const v = M.idx.filter(x => x.s >= lo && x.s < hi).map(x => x.v); return v.length >= 30 ? {v: v.reduce((a, b) => a + b, 0) / v.length, n: v.length} : null; }
 const Lines = new Map();
 const lineStart = t => Math.floor(t / 300) * 300; // Underdog rounds: clock-aligned 5-minute windows
-async function saveLine(r) { r.updatedAt = Date.now(); Lines.set(r.t, r); await Store.putMany("lines", [r]); }
+async function saveLine(r) { r.updatedAt = Date.now(); Lines.set(r.t, r); await Store.putMany("lines", [r]); if (r.obs && r.win && (!LL.m || LL.m.n !== LL.samples().length)) LL.fit(); }
 function getLine(t) { return Lines.get(t) || {t, end: t + 300}; }
 function lineView(t) { // what the dashboard shows for round t
   const r = Lines.get(t) || {t, end: t + 300}, live = idxNow();
   if (r.obs) return {value: r.obs, status: r.obsSrc === "MANUAL" ? LS.MAN : LS.OCR, r};
-  if (r.est) return {value: r.est, status: live ? LS.EST : LS.STALE, r};
+  if (r.estL || r.est) return {value: r.estL || r.est, status: live ? LS.EST : LS.STALE, r, learned: !!r.estL};
   return {value: null, status: !live && M.idx.length ? LS.STALE : LS.NA, r};
 }
 async function lineTick() {
@@ -684,6 +741,8 @@ async function lineTick() {
       const by = {}; for (let o = -3; o <= 3; o++) { const x = idxAt(rt + o); if (x) by[o] = roundStr(x.v); }
       if (Object.keys(by).length) { r.estByOff = by; r.est = by[-1] ?? by[0] ?? Object.values(by)[0]; r.estN = (idxAt(rt - 1) || {}).n; r.estAt = t; ch = true; }
     }
+    if (!r.win && t >= rt + 12) { const w = buildWin(rt); if (w) { r.win = w; ch = true; } }
+    if (!r.estL && LL.m && LL.m.adopted && t >= rt + Math.max(4, LL.m.off + 2)) { const v = LL.estimate(rt); if (fin(v)) { r.estL = roundStr(v); r.estLOff = LL.m.off; r.estLAt = t; ch = true; } }
     if (!r.evEst && t >= r.end + 2) { const a = idxAvg(r.end - 60, r.end); if (a) { r.evEst = roundStr(a.v); r.evEstN = a.n; ch = true; } }
     if (OCR.worker && OCR.rects.line && t >= rt && t < rt + 300 && !r.tracked) { r.tracked = 1; ch = true; } // screen reading ran during this round
     if (ch) await saveLine(r);
@@ -1178,14 +1237,14 @@ function renderExtra() {
 }
 const badge = st => `<span class="badge ${st.startsWith("VERIFIED") ? "b-ok" : st.startsWith("ESTIMATED") ? "b-est" : st.startsWith("OCR") ? "b-ocr" : st.startsWith("MANUAL") ? "b-man" : "b-bad"}">${st}</span>`;
 function renderLine() {
-  const t = now(), rt = lineStart(t), lv = lineView(rt), ix = idxNow(), r = lv.r, left = rt + 300 - t;
+  const t = now(), rt = lineStart(t), lv = lineView(rt), ix0 = idxNow(), lref = LL.live(), ix = ix0 && fin(lref) ? {...ix0, v: lref} : ix0, r = lv.r, left = rt + 300 - t;
   const line = lv.value != null ? +lv.value : null, diff = line != null && ix ? ix.v - line : null;
   const lastMin = left <= 60, avg = lastMin ? idxAvg(rt + 240, Math.floor(t) + 1) : null;
   let pOver = null; if (line != null && ix && prelim && !prelim.err) { const sm = liveSample(line, ix.v, Math.max(left, 1) / 60, prelim.x); const mdl = Model && Model.live; pOver = mdl ? predLogit(mdl.logit, sm) : sm.p0; }
   const src = lv.status === LS.OCR ? "your Underdog window (screen reading)" : lv.status === LS.MAN ? "entered by you" : lv.status === LS.EST || lv.status === LS.STALE ? `median of ${ix ? ix.n : 0} constituent-exchange mid prices (${ix ? ix.used.join(", ") : "none live"})` : "none";
   $("uline").innerHTML = `<h3>Underdog Over/Under line <span class="muted">round ${F.hm(rt)}–${F.hm(rt + 300)} CT</span></h3>
     <div class="row" style="justify-content:space-between"><span class="price" style="color:#cfa8ff">${line != null ? F.usd(line) : "—"}</span>${badge(lv.status)}</div>
-    <div class="kv" style="margin-top:8px"><div><label>Reference (index estimate)</label><b>${F.usd(ix && ix.v)}</b></div>
+    <div class="kv" style="margin-top:8px"><div><label>Reference (index estimate${fin(lref) ? ", learned" : ""})</label><b>${F.usd(ix && ix.v)}</b></div>
       <div><label>vs line</label><b class="${cls(diff)}">${diff == null ? "—" : `${F.sg(diff)} (${F.sg(diff / line * 100, 3)}%)`}</b></div>
       <div><label>Expires in</label><b>${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")}</b></div>
       <div><label>${lastMin ? "Est. expiration value (60s avg so far)" : "Est. expiration value"}</label><b>${lastMin ? F.usd(avg && avg.v) : F.usd(ix && ix.v)} <span class="small muted">ESTIMATED</span></b></div>
@@ -1363,7 +1422,7 @@ function renderUnderdog(full) {
         <label>Official expiration value (optional, from Underdog Track)<input id="man-ev" placeholder="e.g. 91240.12" inputmode="decimal"></label></div>
         <div class="row"><button class="primary" id="man-save">Save</button><span id="man-msg" class="small muted"></span></div>
         <div class="note">Entering a line for a round that screen reading already filled counts as a correction in the validation report.</div></div>
-      <div class="card" id="ud-val"></div></div>
+      <div class="card" id="ud-val"></div><div class="card" id="ud-learn"></div></div>
       <div class="card"><h3>Round log <button id="ud-csv" style="margin-left:auto">Export CSV</button></h3><div class="scroll tall" id="ud-log"></div>
         <div class="note">Research predictions (Coinbase start→end) stay separate. Over/Under results here are marked verified only when both the line and the official expiration value come from Underdog (screen or entry); otherwise they're estimates.</div></div>`;
     $("ocr-start").onclick = async () => { await OCR.start(); renderUnderdog(true); };
@@ -1380,6 +1439,7 @@ function renderUnderdog(full) {
       if (lv && toCents(lv) == null) { msg.textContent = "Line must look like 91234.56"; return; } if (ev && toCents(ev) == null) { msg.textContent = "Expiration value must look like 91234.56"; return; }
       if (lv) { const c = centsStr(toCents(lv)); if (r.obsSrc === "OCR" && r.obs !== c) { r.corrected = true; r.ocrValue = r.obs; } Object.assign(r, {obs: c, obsSrc: "MANUAL", obsAt: r.obsAt ?? now(), manualAt: now()}); }
       if (ev) Object.assign(r, {ev: centsStr(toCents(ev)), evAt: now()});
+      if (!r.win && now() >= t + 12) { const w = buildWin(t); if (w) r.win = w; }
       await saveLine(r); msg.textContent = "Saved."; renderUnderdog(); };
     $("ud-csv").onclick = () => { const cols = ["round_start_utc", "round_start_ct", "line", "line_source", "index_estimate", "abs_error", "exact_match", "detected_utc", "latency_s", "ocr_confidence", "corrected", "ocr_value", "est_expiration_value", "official_expiration_value", "over_under", "outcome_verified", "prediction", "prediction_prob", "prediction_correct"];
       const q = v => { const x = v == null ? "" : String(v); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
@@ -1391,6 +1451,19 @@ function renderUnderdog(full) {
   const st = $("ocr-state"); if (st) st.innerHTML = `${OCR.err ? `<span class="down">${esc(OCR.err)}</span><br>` : ""}Status: ${OCR.active() ? (OCR.worker ? (OCR.rects.line ? '<span class="up">reading</span>' : "drag a box around the line") : "loading text recognition…") : "not sharing"}
     · last read: <b>${esc(OCR.lastText || "—")}</b> (confidence ${F.n(OCR.lastConf, 0)})${OCR.cd ? ` · countdown read: ${esc(OCR.cd.text)}` : ""}
     <ul class="ex">${OCR.log.slice(0, 6).map(l => `<li>${F.time(l.t)}: ${esc(l.msg)}</li>`).join("")}</ul>`;
+  const lm = LL.m || LL.fit(), le = $("ud-learn");
+  if (le) { const best = (lm.byOff || []).filter(b => b.n).sort((a, b) => a.mae - b.mae)[0], c = lm.cross, co = clockOffset();
+    const pros = [...Lines.values()].filter(r => r.obs && r.estL), pe = pros.map(r => Math.abs(+r.obs - +r.estL)), pex = pros.filter(r => toCents(r.obs) === toCents(r.estL)).length;
+    le.innerHTML = `<h3>Learning from your entries</h3>
+    <div class="stats"><div class="stat"><label>Rounds to learn from</label><b>${lm.n}</b><small>${lm.n < 20 ? `${20 - lm.n} more before learning starts` : "learning active"}</small></div>
+      <div class="stat"><label>Learned correction</label><b class="${lm.adopted ? "up" : ""}">${lm.adopted ? "in use" : "not in use"}</b><small>${esc(lm.reason || `held-out error ${F.usd(lm.maeL)} vs ${F.usd(lm.maeBase)} plain`)}</small></div>
+      <div class="stat"><label>Delay: index hit the line at</label><b>${c ? F.sg(c.med, 1) + " s" : "—"}</b><small>${c ? `median of ${c.n} rounds · middle half ${F.sg(c.q1, 1)} to ${F.sg(c.q3, 1)} s` : "needs entered lines"}</small></div>
+      <div class="stat"><label>Best-matching second</label><b>${best ? (best.o >= 0 ? "+" : "") + best.o + " s" : "—"}</b><small>${best ? `mean error ${F.usd(best.mae)}, typical bias ${F.sg(best.bias)}` : ""}</small></div>
+      <div class="stat"><label>Learned estimate, live</label><b>${pros.length ? F.usd(pe.reduce((a, b) => a + b, 0) / pe.length) : "—"}</b><small>${pros.length ? `mean error over ${pros.length} rounds after learning · ${F.pct(pex / pros.length, 0)} exact` : "no rounds yet"}</small></div></div>
+    ${lm.adopted ? `<h4>What it learned</h4><table><tr><th>Exchange</th><th>Weight vs median</th></tr>${IDX_SRC.map((e, i) => `<tr><td>${e}</td><td>${F.sg(lm.w[i], 3)}</td></tr>`).join("")}<tr><td>constant bias</td><td>${F.sg(lm.b)}</td></tr><tr><td>sampling second</td><td>${lm.off >= 0 ? "+" : ""}${lm.off} s</td></tr></table>` : ""}
+    <div class="note">${c ? (Math.abs(c.med) < 1.5 ? `The index matched your lines within about a second of the 5-minute mark, so there's no sign of a timing delay. ` :
+      `The index matched your lines about ${Math.abs(c.med).toFixed(1)} s ${c.med < 0 ? "before" : "after"} the 5-minute mark. That points to the line being set ${c.med < 0 ? "slightly before" : "slightly after"} the round start${Math.abs(co) > 0.5 ? `, or partly to your computer's ${F.sg(co, 1)} s clock difference` : ""}; the learning step compensates by sampling at the best-matching second. `) : ""}
+      Rounds count only if they were recorded after this update (the app needs each exchange's price around the round start). The learned estimate is still labelled ESTIMATED, and is used only when it beats the plain one on rounds it wasn't fitted on.</div>`; }
   const v = validation(), vv = $("ud-val");
   if (vv) vv.innerHTML = `<h3>Validation: index estimate vs lines observed from Underdog</h3><div class="stats">
       <div class="stat"><label>Rounds compared</label><b>${v.n}</b><small>${v.n >= 100 ? "enough to judge" : `${100 - v.n} more needed before judging`}</small></div>
@@ -1549,14 +1622,14 @@ async function history(days) {
   Status.hist = r.error ? {state: "failed", err: r.error} : {state: "done"};
   return r;
 }
-window.__btc = {Preds, Status, M, S, Cloud, livePred, Lines, OCR, idxNow, lineView, get Model() { return Model; }, get prelim() { return prelim; }}; // for inspection from the browser console
+window.__btc = {Preds, Status, M, S, Cloud, livePred, Lines, OCR, idxNow, lineView, LL, saveLine, get Model() { return Model; }, get prelim() { return prelim; }}; // for inspection from the browser console
 (async () => {
   renderNav(); setTab(tab);
   await Store.open();
   Object.assign(S, await Store.kvGet("settings", {}));
   await Hist.load();
   (await Store.all("preds")).forEach(p => Preds.set(p.start, p));
-  (await Store.all("lines")).forEach(r => Lines.set(r.t, r)); OCR.rects = await Store.kvGet("ocrRects", {line: null, cd: null});
+  (await Store.all("lines")).forEach(r => Lines.set(r.t, r)); LL.fit(); OCR.rects = await Store.kvGet("ocrRects", {line: null, cd: null});
   Model = await Store.kvGet("model", null);
   await Cloud.init();
   startFeeds(); pollExtras(); setInterval(pollExtras, 30000);
