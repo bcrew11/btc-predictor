@@ -863,11 +863,23 @@ function tradeGate(t, rt, sec, lv, rp, mk) {
 }
 const PT_EDGE = [[0, 0.02, "0–2%"], [0.02, 0.05, "2–5%"], [0.05, 0.1, "5–10%"], [0.1, 0.2, "10–20%"], [0.2, 99, "20%+"]];
 const PT_TIME = [[180, 301, "3–5 min left"], [60, 180, "1–3 min"], [20, 60, "20–60 s"], [0, 20, "last 20 s"]];
+const CAL_K = 15; // rounds of evidence at which a bin's correction gets half weight
 const PT = {
-  on: false, start: 1000, bal: 1000, peak: 1000, maxDD: 0, trades: [], cells: {}, updatedAt: 0, lastAt: 0, volRef: null, day: null, run: 1, runAt: 0, runs: [],
+  on: false, start: 1000, bal: 1000, peak: 1000, maxDD: 0, trades: [], cells: {}, updatedAt: 0, lastAt: 0, volRef: null, day: null, run: 1, runAt: 0, runs: [], cal: null,
+  // ---- calibration: does "70% Over" come true about 70% of the time? Measured on every scored 5-second projection,
+  // in 10 probability bins; each round counts once in total (its projections are strongly linked). The correction moves the
+  // probability toward what actually happened in its bin, but only in proportion to the evidence (CAL_K rounds ≈ half weight).
+  calNew() { return {bins: Array.from({length: 10}, () => ({w: 0, sp: 0, sy: 0})), rounds: 0, rows: 0}; },
+  calLearn(proj, y) { if (!this.cal) this.cal = this.calNew(); const rows = proj.filter(q => fin(q[3])); if (!rows.length) return; const wt = 1 / rows.length;
+    for (const q of rows) { const b = this.cal.bins[Math.min(9, Math.floor(q[3] * 10))]; b.w += wt; b.sp += wt * q[3]; b.sy += wt * y; } this.cal.rounds++; this.cal.rows += rows.length; },
+  calBackfill() { if (this.cal) return; this.cal = this.calNew(); for (const r of Lines.values()) if (r.projDone && (r.projY === 0 || r.projY === 1) && r.proj && r.proj.length) this.calLearn(r.proj, r.projY); },
+  calib(p) { const c = this.cal; if (!c || !fin(p) || !this.cfg.calib) return p; const b = c.bins[Math.min(9, Math.max(0, Math.floor(p * 10)))]; if (!(b.w > 0)) return p;
+    const gap = (b.sy - b.sp) / b.w; return Math.max(0.01, Math.min(0.99, p + gap * b.w / (b.w + CAL_K))); },
+  calStats() { const c = this.cal; if (!c) return null; const B = c.bins.map((b, i) => ({i, lo: i / 10, hi: (i + 1) / 10, w: b.w, pred: b.w ? b.sp / b.w : null, act: b.w ? b.sy / b.w : null, fix: b.w ? this.calib(Math.min(0.995, Math.max(0.005, b.sp / b.w))) - b.sp / b.w : null}));
+    const W = B.reduce((a, b) => a + b.w, 0); return {B, rounds: c.rounds, rows: c.rows, ece: W ? B.reduce((a, b) => a + (b.w ? b.w * Math.abs(b.act - b.pred) : 0), 0) / W : null}; },
   // Risk rules (see the Paper tab's "How stakes are sized"): edge is judged on a probability pulled part-way back toward the market's,
   // low-payout favorites are skipped, stakes shrink when volatility is above normal or the balance is in a drawdown, and every cap is applied last.
-  cfg: {minEdge: 0.03, kelly: 0.25, maxPct: 0.02, perRound: 3, gap: 30, minMult: 1.5, haircut: 0.25, roundPct: 0.03, ddStop: 0, dayLoss: 0, ddScale: 0.5, v: 2}, // stops off by default: it runs indefinitely and a run ends only when the money runs out
+  cfg: {minEdge: 0.03, kelly: 0.25, maxPct: 0.02, perRound: 3, gap: 30, minMult: 1.5, haircut: 0.25, roundPct: 0.03, ddStop: 0, dayLoss: 0, ddScale: 0.5, calib: true, v: 2}, // stops off by default: it runs indefinitely and a run ends only when the money runs out
   // how much of the model's disagreement with the market to distrust: the rule's haircut, plus more while few rounds have been scored
   shrink() { return Math.min(0.9, this.cfg.haircut + 0.25 * 50 / (50 + (BL.rounds || 0))); },
   pAdj(pc, pk) { return fin(pk) ? pk + (1 - this.shrink()) * (pc - pk) : pc; },
@@ -887,7 +899,7 @@ const PT = {
       return {side, d, p, pa: pa1, ev: p * d - 1, evAdj: pa1 * d - 1, payOk: d >= mm}; });
     const ok = S.filter(x => x.payOk), best = (ok.length ? ok : S).reduce((a, b) => b.evAdj > a.evAdj ? b : a);
     const k = this.key(best.ev, T); return {...best, k, j: k ? this.judge(k) : null, other: S.find(x => x !== best)}; },
-  async decide(t, rt, sec, pc, ou, mk, g, lv, rp) {
+  async decide(t, rt, sec, pc, ou, mk, g, lv, rp, pcRaw) {
     if (!g.ok) return {why: g.why, locked: g.locked}; const O = OCR.odds.over, U = OCR.odds.under, sg = this.signal(pc, O, U, ou.T, mk.p), C = this.cfg, nm = s => s === "over" ? "Over" : "Under";
     const dl = this.dayLoss(t), dd = this.dd();
     if (C.dayLoss > 0 && dl >= C.dayLoss) return {why: `daily loss limit: down ${F.pct(dl, 1)} today (limit ${F.pct(C.dayLoss, 0)}); trading resumes tomorrow (CT)`, halted: true};
@@ -904,7 +916,7 @@ const PT = {
     const kel = Math.max(0, (sg.pa * sg.d - 1) / (sg.d - 1)) * C.kelly, mem = sg.j && !sg.j.explore ? sg.j.mult : 0.5, vm = this.volMult(ou.sig), dm = C.ddScale > 0 ? Math.max(0.25, 1 - dd / C.ddScale) : 1;
     const raw = kel * this.bal * mem * vm * dm, cap = Math.min(C.maxPct * this.bal, rLeft), stake = Math.floor(Math.min(raw, cap) * 100) / 100; // caps applied last, so nothing can exceed them
     if (stake < 1 || stake > this.bal) return {why: stake > this.bal ? "balance too low" : rLeft < 1 ? `round risk limit reached (${F.pct(C.roundPct, 0)} of balance)` : "stake under $1 after the risk rules"};
-    const q = {id: `${rt}-${sec}`, rt, sec, at: t, side: sg.side, dec: sg.d, raw: (sg.side === "over" ? O : U).raw, p: sg.p, pa: sg.pa, pm: ou.p, pk: mk.p, ev: sg.ev, evAdj: sg.evAdj, stake, k: sg.k, explore: !sg.j || sg.j.explore, run: this.run,
+    const q = {id: `${rt}-${sec}`, rt, sec, at: t, side: sg.side, dec: sg.d, raw: (sg.side === "over" ? O : U).raw, p: sg.p, pa: sg.pa, pm: ou.p, pk: mk.p, ev: sg.ev, evAdj: sg.evAdj, stake, k: sg.k, explore: !sg.j || sg.j.explore, run: this.run, pcRaw: fin(pcRaw) ? pcRaw : pc, pcCal: pc,
       volMult: Math.round(vm * 100) / 100, ddMult: Math.round(dm * 100) / 100, toWin: Math.round(stake * (sg.d - 1) * 100) / 100,
       line: String(lv.value), lineSt: lv.status, ref: rp.v, T: Math.round(ou.T), balBefore: this.bal, status: "open"};
     this.bal = Math.round((this.bal - stake) * 100) / 100; this.trades.push(q); await this.save();
@@ -949,7 +961,7 @@ const PT = {
   stats() { const s = this.cur().filter(q => q.status === "won" || q.status === "lost"), n = s.length, pnl = s.reduce((a, q) => a + q.pnl, 0), st = s.reduce((a, q) => a + q.stake, 0);
     const r = s.map(q => q.pnl / q.stake), m = n ? r.reduce((a, b) => a + b, 0) / n : 0, sd = n > 1 ? Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / (n - 1)) : null;
     return {n, pnl, staked: st, roi: st ? pnl / st : null, wins: s.filter(q => q.status === "won").length, meanR: m, ci: sd != null ? [m - 1.96 * sd / Math.sqrt(n), m + 1.96 * sd / Math.sqrt(n)] : null, open: this.cur().filter(q => q.status === "open").length}; },
-  state() { return {on: this.on, start: this.start, bal: this.bal, peak: this.peak, maxDD: this.maxDD, trades: this.trades.slice(-1500), cells: this.cells, cfg: this.cfg, volRef: this.volRef, day: this.day, run: this.run, runAt: this.runAt, runs: this.runs, updatedAt: this.updatedAt}; },
+  state() { return {on: this.on, start: this.start, bal: this.bal, peak: this.peak, maxDD: this.maxDD, trades: this.trades.slice(-1500), cells: this.cells, cfg: this.cfg, volRef: this.volRef, day: this.day, cal: this.cal, run: this.run, runAt: this.runAt, runs: this.runs, updatedAt: this.updatedAt}; },
   load(st) { if (!st) return; const c = {...(st.cfg || {})}; if (!(c.v >= 2)) { c.ddStop = 0; c.dayLoss = 0; c.v = 2; } // older saves: turn the stops off (new default)
     Object.assign(this, {...st, cfg: {...this.cfg, ...c}}); },
   async save() { this.updatedAt = Date.now(); await Store.kvSet("paper", this.state()); },
@@ -964,14 +976,14 @@ async function projTick() { // every 5 s during a round with a known line: recor
   const pc = BL.pred(ou.p, mk.p, ou.T), r = getLine(rt), q4 = v => Math.round(v * 1e4) / 1e4; r.proj = r.proj || [];
   const g = tradeGate(t, rt, sec, lv, rp, mk), O = OCR.odds.over, U = OCR.odds.under;
   r.proj.push([sec, q4(ou.p), fin(mk.p) ? q4(mk.p) : null, q4(pc), r2(rp.v), g.ok ? O.dec : null, g.ok ? U.dec : null, g.ok ? 1 : 0]); r.projLine = r.projLine || String(lv.value);
-  M.projNow = {rt, sec, at: t, pm: ou.p, pk: mk.p, pc, why: mk.why, both: mk.both, line: +lv.value, lineSt: lv.status, ref: rp.v, refSrc: rp.src, T: ou.T, gate: g, sig: g.ok ? PT.signal(pc, O, U, ou.T, mk.p) : null};
+  M.projNow = {rt, sec, at: t, pm: ou.p, pk: mk.p, pc, why: mk.why, both: mk.both, line: +lv.value, lineSt: lv.status, ref: rp.v, refSrc: rp.src, T: ou.T, gate: g, pcc: PT.calib(pc), sig: g.ok ? PT.signal(PT.calib(pc), O, U, ou.T, mk.p) : null};
   PT.noteVol(ou.sig);
-  if (PT.on) M.projNow.act = await PT.decide(t, rt, sec, pc, ou, mk, g, lv, rp);
+  if (PT.on) M.projNow.act = await PT.decide(t, rt, sec, PT.calib(pc), ou, mk, g, lv, rp, pc);
   await saveLine(r);
 }
 async function projScore(rt) { // once the round's expiration value is known, score its projections, then learn the blend
   const r = Lines.get(rt), line = r && (r.obs ?? r.estL ?? r.est), ev = r && (r.ev ?? r.evEst); if (!r || r.projDone || !r.proj || !r.proj.length || !line || !ev) return;
-  const y = toCents(ev) > toCents(line) ? 1 : 0; r.projY = y; BL.learn(r.proj, y); PT.learnCounterfactual(r.proj, y); r.projDone = true; await saveLine(r);
+  const y = toCents(ev) > toCents(line) ? 1 : 0; r.projY = y; BL.learn(r.proj, y); PT.learnCounterfactual(r.proj, y); PT.calLearn(r.proj, y); r.projDone = true; await saveLine(r);
   await Store.kvSet("blend", BL.state()); await PT.save();
 }
 
@@ -1657,8 +1669,10 @@ function renderPaper(full) {
           <label>Caution haircut (% of edge vs market)<input id="pt-hair" type="number" step="5" min="0" max="90" value="${Math.round(C.haircut * 100)}"></label>
           <label>Max risk per round (% of balance)<input id="pt-round" type="number" step="0.5" min="0.1" value="${C.roundPct * 100}"></label>
           <label>Drawdown stop (% below peak, 0 = off)<input id="pt-dd" type="number" step="1" min="0" value="${C.ddStop * 100}"></label>
-          <label>Daily loss limit (%, 0 = off)<input id="pt-day" type="number" step="1" min="0" value="${C.dayLoss * 100}"></label></div>
+          <label>Daily loss limit (%, 0 = off)<input id="pt-day" type="number" step="1" min="0" value="${C.dayLoss * 100}"></label>
+          <label>Correct probabilities from calibration<select id="pt-cal"><option value="1"${C.calib ? " selected" : ""}>On</option><option value="0"${C.calib ? "" : " selected"}>Off</option></select></label></div>
         <details class="small muted" style="margin-top:6px"><summary>How stakes are sized</summary>
+          <p>0. <b>Honest probabilities.</b> The bot's P(Over) is first corrected by its own track record (the calibration table below): if "70%" has come true only 62% of the time, it bets as if it were closer to 62%.</p>
           <p>1. <b>Edge after a caution haircut.</b> The bot's probability is pulled part-way back toward the probability in Underdog's odds (the haircut, plus extra while fewer projections have been scored) and the trade still needs the minimum EV. Kelly sizing with an estimated probability overbets; shrinking it is the standard fix (Baker &amp; McHale 2013).</p>
           <p>2. <b>No heavy favorites.</b> A side paying under the minimum payout is skipped (1.50x = risk $2 to win $1). At low multipliers a 2–3 point probability error wipes out the edge, and favorites are where a small win costs a big stake.</p>
           <p>3. <b>Fractional Kelly.</b> Kelly fraction (default ¼) keeps most of the growth with much smaller swings (MacLean, Thorp &amp; Ziemba 2010).</p>
@@ -1674,7 +1688,7 @@ function renderPaper(full) {
       const e = n("pt-edge", 0, 100), k = n("pt-kelly", 0, 1), m = n("pt-max", 0.1, 100), pr = n("pt-per", 1, 20), g = n("pt-gap", 5, 300),
         mu = n("pt-mult", 1.01, 100), hc = n("pt-hair", 0, 90), ro = n("pt-round", 0.1, 100), dd = n("pt-dd", 0, 100), dy = n("pt-day", 0, 100);
       if ([e, k, m, pr, g, mu, hc, ro, dd, dy].some(v => v == null)) { $("pt-msg").textContent = "Check the values: one is out of range."; return; }
-      Object.assign(PT.cfg, {minEdge: e / 100, kelly: k, maxPct: m / 100, perRound: Math.round(pr), gap: g, minMult: mu, haircut: hc / 100, roundPct: ro / 100, ddStop: dd / 100, dayLoss: dy / 100}); await PT.save(); $("pt-msg").textContent = "Rules saved."; };
+      Object.assign(PT.cfg, {minEdge: e / 100, kelly: k, maxPct: m / 100, perRound: Math.round(pr), gap: g, minMult: mu, haircut: hc / 100, roundPct: ro / 100, ddStop: dd / 100, dayLoss: dy / 100, calib: $("pt-cal").value === "1"}); await PT.save(); $("pt-msg").textContent = "Rules saved."; };
     $("pt-csv").onclick = () => { const cols = ["run", "id", "round_ct", "sec", "side", "raw", "dec", "p", "pa", "pm", "pk", "ev", "evAdj", "stake", "toWin", "volMult", "ddMult", "line", "lineSt", "ref", "status", "evValue", "payout", "pnl", "balBefore", "explore", "note"];
       const q = v => { const x = v == null ? "" : String(v); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
       download(`paper_trades_${new Date().toISOString().slice(0, 10)}.csv`, [cols.join(","), ...PT.trades.map(t => cols.map(c => q(c === "run" ? (t.run || 1) : c === "round_ct" ? F.dt(t.rt) : c === "ev" ? (typeof t.ev === "number" ? t.ev.toFixed(4) : "") : t[c])).join(","))].join("\n"), "text/csv"); };
@@ -1700,6 +1714,13 @@ function renderPaper(full) {
         ${st.ci && st.ci[0] > 0 ? '<div class="note up">Average return per trade is above zero at 95% confidence.</div>' : st.n >= 2 ? '<div class="note">Not yet distinguishable from luck: the 95% interval for return per trade still includes zero.</div>' : ""}</div>
       <div class="card"><h3>What the bot has learned (strategy memory)</h3><div class="scroll"><table><tr><th>Edge</th><th>Time left</th><th>Rounds</th><th>Spots</th><th>Return / $1</th><th>Win</th><th>Paper trades</th><th>Paper P&amp;L</th><th>Policy</th></tr>${cellRows || '<tr><td colspan="9" class="muted">Fills in as rounds settle with odds on screen.</td></tr>'}</table></div>
         <div class="note">"Spots" are every 5-second moment the odds were tradable and the bot saw value, scored as if $1 had been bet; this is most of what it learns from, so it doesn't need to lose money to learn. Buckets with fewer than 5 rounds are traded at half size to explore; afterwards a bucket is traded only if its shrunk return is positive. The same memory drives the "value" line on the Live projection card when paper trading is off. Projection weights: model ${F.n(BL.w[0], 2)}, market ${F.n(BL.w[1], 2)}, time-left terms ${F.n(BL.w[2], 2)} / ${F.n(BL.w[3], 2)}.</div></div></div>
+    ${(() => { const cs = PT.calStats(); const rows = cs ? cs.B.filter(b => b.w > 0) : [];
+      return `<div class="card" id="pt-calib"><h3>Calibration: do its probabilities come true? <span class="muted small">${cs ? `${cs.rounds} scored rounds · ${cs.rows} projections` : "no scored rounds yet"}</span></h3>
+      ${rows.length ? `<div class="scroll"><table><tr><th>Bot said P(Over)</th><th>Average said</th><th>Actually Over</th><th>Rounds' worth</th><th>Gap</th><th>Correction used</th></tr>${rows.map(b => `<tr><td>${Math.round(b.lo * 100)}–${Math.round(b.hi * 100)}%</td><td>${F.pct(b.pred, 1)}</td><td>${F.pct(b.act, 1)}</td><td>${F.n(b.w, 1)}</td>
+        <td class="${Math.abs(b.act - b.pred) > 0.05 ? "down" : ""}">${F.sg((b.act - b.pred) * 100, 1)} pts</td><td>${PT.cfg.calib ? F.sg(b.fix * 100, 1) + " pts" : '<span class="muted">off</span>'}</td></tr>`).join("")}</table></div>
+        <div class="note">Average miss (weighted): ${F.n(cs.ece * 100, 1)} points. ${cs.rounds < 30 ? "Fewer than 30 rounds: differences this size are mostly chance, so the corrections stay small." : cs.ece > 0.05 ? "The bot's probabilities are off by more than 5 points on average; the correction matters." : "The bot's probabilities are close to what happens."}
+        Each round counts once in total (its 5-second projections are spread across the bins). The probability used for betting is moved toward what actually happened in its bin, by half the gap once a bin has ${CAL_K} rounds' worth, more as evidence grows (Platt 1999; Niculescu-Mizil &amp; Caruana 2005).</div>`
+        : '<div class="empty">Fills in as rounds with projections settle.</div>'}</div>`; })()}
     <div class="card"><h3>Trades (run #${PT.run}; every run is in the CSV)</h3><div class="scroll tall"><table><tr><th>Round</th><th>At</th><th>Side</th><th>Odds</th><th>P(win)</th><th>EV</th><th>Stake</th><th>To win</th><th>Line</th><th>Result</th><th>P&amp;L</th></tr>${PT.cur().slice(-150).reverse().map(q => `<tr><td>${F.hm(q.rt)}</td><td>${300 - q.T} s</td><td class="${q.side === "over" ? "up" : "down"}">${q.side === "over" ? "OVER" : "UNDER"}${q.explore ? ' <span class="muted small">explore</span>' : ""}</td><td>${esc(q.raw)}</td><td>${F.pct(q.p, 1)}</td><td>${typeof q.ev === "number" ? F.sg((q.evAdj ?? q.ev) * 100, 1) + "%" : "—"}</td><td>${F.usd(q.stake)}</td><td>${F.usd(q.toWin ?? q.stake * (q.dec - 1))}</td><td>${F.usd(+q.line)}</td>
       <td>${q.status === "open" ? '<span class="muted">open</span>' : q.status === "void" ? `<span class="muted" title="${esc(q.note || "")}">void</span>` : `<span class="pill ${q.status === "won" ? "up-bg" : "down-bg"}" title="${esc(q.note || "")}">${q.status}</span>`}</td><td class="${q.pnl > 0 ? "up" : q.pnl < 0 ? "down" : ""}">${q.pnl != null ? F.sg(q.pnl, 2) : "—"}</td></tr>`).join("") || '<tr><td colspan="11" class="muted">No trades in this run yet.</td></tr>'}</table></div>
       <div class="note">Trades use the odds shown on your screen at that moment; real availability and timing may differ. A trade is never placed while either odds box shows anything but a clean number (Underdog's lock icon pauses it), when the line is only estimated, or when the odds are more than 2.5 s old. Settled against the round's expiration value (entered, or estimated from the index when none is entered).</div></div>`;
@@ -1714,6 +1735,7 @@ function renderProj() {
     <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap"><span class="${over ? "up" : "down"}" style="font-size:26px;font-weight:700">${over ? "OVER" : "UNDER"} ${F.pct(conf, 0)}</span>
       <span class="muted small">${F.usd(P.line)} line · ${Math.round(P.T)} s left · next in ${Math.ceil(nx)} s</span></div>
     <div class="kv" style="margin-top:6px"><div><label>Model</label><b>${F.pct(P.pm, 1)}</b></div><div><label>Market (odds)</label><b>${fin(P.pk) ? F.pct(P.pk, 1) : "—"}</b></div>
+      ${fin(P.pcc) && Math.abs(P.pcc - P.pc) >= 0.0005 ? `<div><label>After calibration</label><b>${F.pct(P.pcc, 1)}</b></div>` : ""}
       <div><label>Weight model / market</label><b>${F.n(BL.w[0], 2)} / ${F.n(BL.w[1], 2)}</b></div></div>
     ${rows.length > 1 ? `<div style="margin-top:6px">${lineSVG(ser, {h: 90, ref: 50, w: Math.max(260, (el.clientWidth || 380) - 30), yf: v => v.toFixed(0) + "%", xf: v => `${Math.round(300 - v)} s left`})}<div class="small muted">P(Over) this round; dashed line = 50%</div></div>` : ""}
     ${(() => { const g = P.gate || {}, sg = P.sig, a = P.act; const st = PT.stats();
@@ -2177,7 +2199,7 @@ window.__btc = {PT, tradeGate, oddsClean, oddsLocked, BL, projTick, projScore, m
   await Hist.load();
   (await Store.all("preds")).forEach(p => Preds.set(p.start, p));
   OL.load(await Store.kvGet("liveOnline", null)); BL.load(await Store.kvGet("blend", null)); PT.load(await Store.kvGet("paper", null));
-  (await Store.all("lines")).forEach(r => Lines.set(r.t, r)); LL.fit(); OCR.rects = {line: null, cd: null, price: null, over: null, under: null, ...(await Store.kvGet("ocrRects", {}))}; OCR.fmt = await Store.kvGet("oddsFmt", "auto");
+  (await Store.all("lines")).forEach(r => Lines.set(r.t, r)); LL.fit(); PT.calBackfill(); OCR.rects = {line: null, cd: null, price: null, over: null, under: null, ...(await Store.kvGet("ocrRects", {}))}; OCR.fmt = await Store.kvGet("oddsFmt", "auto");
   Model = await Store.kvGet("model", null);
   await Cloud.init();
   startFeeds(); pollExtras(); setInterval(pollExtras, 30000);
