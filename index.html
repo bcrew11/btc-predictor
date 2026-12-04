@@ -908,7 +908,13 @@ const PT = {
     return {why: `placed ${nm(q.side)} ${F.usd(stake)} to win ${F.usd(q.toWin)} at ${q.raw} (EV ${F.sg(sg.evAdj * 100, 1)}% after haircut)${q.explore ? ", exploring" : ""}${vm < 1 ? `, volatility size ×${F.n(vm, 2)}` : ""}${dm < 1 ? `, drawdown size ×${F.n(dm, 2)}` : ""}`, placed: q}; },
   async settle(rt) {
     const r = Lines.get(rt), ev = r && (r.ev ?? r.evEst); if (!ev) return; let ch = false;
-    for (const q of this.trades.filter(q => q.rt === rt && q.status === "open")) {
+    // open trades, plus trades auto-voided for lack of a closing value once you enter one (their returned stake is taken back first)
+    // and trades settled on an estimate once you enter the real closing value (the earlier result is undone first)
+    for (const q of this.trades.filter(q => q.rt === rt && (q.status === "open" || r.ev && (this.lateVoid(q) || this.reEst(q, r))))) {
+      const same = (q.run || 1) === this.run;
+      if (q.status === "void") { if (same) this.bal = Math.round((this.bal - q.stake) * 100) / 100; q.lateSettled = true; q.note = "voided for lack of a closing value, then settled from the value you entered"; }
+      else if (q.status !== "open") { if (same) this.bal = Math.round((this.bal - q.payout) * 100) / 100; const c0 = this.cell(q.k); c0.n--; c0.staked -= q.stake; c0.pnl -= q.pnl; c0.wins -= q.status === "won" ? 1 : 0;
+        q.prevResult = `${q.status} on estimated ${q.evValue}`; }
       const over = toCents(ev) > toCents(q.line), win = (q.side === "over") === over, pay = win ? Math.round(q.stake * q.dec * 100) / 100 : 0;
       Object.assign(q, {status: win ? "won" : "lost", evValue: String(ev), evSrc: r.ev ? "entered" : "estimated", payout: pay, pnl: Math.round((pay - q.stake) * 100) / 100, settledAt: now()});
       if (r.obs && toCents(r.obs) !== toCents(q.line)) q.note = `round line later shown as ${r.obs}; settled against the line at entry`;
@@ -924,7 +930,13 @@ const PT = {
   async endRun(reason, start) { const rec = this.summary(reason); if (rec.trades || reason !== "reset") this.runs.push(rec); this.runs = this.runs.slice(-300);
     const v = start || this.start; Object.assign(this, {run: this.run + 1, runAt: now(), start: v, bal: v, peak: v, maxDD: 0, day: null}); await this.save(); return rec; },
   async checkRun() { const why = this.busted(); if (why) await this.endRun(why, 1000); },
-  async voidStale() { const t = now(); let ch = false; for (const q of this.trades) if (q.status === "open" && t - q.rt > 3600) { q.status = "void"; q.note = "no expiration value within an hour: stake returned"; this.bal = Math.round((this.bal + q.stake) * 100) / 100; ch = true; } if (ch) { await this.save(); await this.checkRun(); } },
+  reEst(q, r) { return (q.status === "won" || q.status === "lost") && q.evSrc === "estimated" && r.ev && toCents(r.ev) !== toCents(q.evValue); },
+  lateVoid(q) { return q.status === "void" && (q.voidAuto || /^no expiration value/.test(q.note || "")); },
+  // settle every trade whose round is over and has a closing value: catches rounds missed by a reload or a value typed in later
+  async settleDue(t) { const rts = new Set(this.trades.filter(q => (q.status === "open" || this.lateVoid(q) || q.evSrc === "estimated") && t >= q.rt + 303).map(q => q.rt));
+    for (const rt of rts) { const r = Lines.get(rt); if (!r || !(r.ev || r.evEst)) continue;
+      if (this.trades.some(q => q.rt === rt && (q.status === "open" || r.ev && (this.lateVoid(q) || this.reEst(q, r))))) await this.settle(rt); } },
+  async voidStale() { const t = now(); let ch = false; for (const q of this.trades) if (q.status === "open" && t - q.rt > 3600) { q.status = "void"; q.voidAuto = true; q.note = "no expiration value within an hour: stake returned (settles if you enter the closing value later)"; this.bal = Math.round((this.bal + q.stake) * 100) / 100; ch = true; } if (ch) { await this.save(); await this.checkRun(); } },
   learnCounterfactual(proj, y) { // every tradable 5-second snapshot = a would-be $1 bet on its better side; this is most of what the memory learns from
     const seen = new Set(); for (const [sec, pm, pk, pc, ref, dO, dU, ok] of proj) { if (!ok || !fin(dO) || !fin(dU)) continue; const T = 300 - sec;
       const evO = pc * dO - 1, evU = (1 - pc) * dU - 1, side = evO >= evU ? "over" : "under", ev = Math.max(evO, evU); if (ev <= 0) continue;
@@ -980,6 +992,11 @@ async function lineTick() {
     if (OCR.worker && OCR.rects.line && t >= rt && t < rt + 300 && !r.tracked) { r.tracked = 1; ch = true; } // screen reading ran during this round
     if (ch) await saveLine(r);
   }
+  await catchUp(t);
+}
+async function catchUp(t) { // older rounds (missed by a reload, or closing value typed in later): score projections and settle paper trades
+  for (const r of Lines.values()) if (r.proj && !r.projDone && (r.ev || r.evEst) && t >= r.end + 3 && t - r.t < 86400 * 3) await projScore(r.t);
+  await PT.settleDue(t);
 }
 function lineOutcome(r) { // Over iff expiration value > line (equal -> Under)
   const line = toCents(r.obs ?? r.est), ev = toCents(r.ev ?? r.evEst); if (line == null || ev == null) return null;
@@ -1872,7 +1889,7 @@ async function saveManual(t, lv, ev) {
     else Object.assign(r, {obs: c, obsSrc: "MANUAL", obsAt: r.obsAt ?? now()}); }
   if (ev) Object.assign(r, {ev: centsStr(toCents(ev)), evAt: now()});
   if (!r.win && now() >= t + 12) { const w = buildWin(t); if (w) r.win = w; }
-  await saveLine(r); await rescoreLine(t);
+  await saveLine(r); await rescoreLine(t); if (ev) await catchUp(now());
   if (kept) return kept === r.manualLine ? `Matches the screen-read line ${F.usd(+kept)}.` : `Screen reading has ${F.usd(+kept)} for this round and takes priority; your ${F.usd(+r.manualLine)} is saved as a check (possible misread).`;
   return `Saved for ${F.hm(t)}–${F.hm(t + 300)}.`;
 }
