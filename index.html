@@ -351,6 +351,7 @@ function onTrade(n, t, p, q, side) {
     M.clockOffsets.push(Date.now() / 1000 - t); if (M.clockOffsets.length > 300) M.clockOffsets.shift();
     M.cbTrades.push(tr); const cut = t - 1800; while (M.cbTrades.length && M.cbTrades[0].t < cut) M.cbTrades.shift();
     barTrade(tr);
+    loop();
   }
 }
 function barTrade(tr) {
@@ -819,11 +820,29 @@ async function liveCheckpoint() {
   if (m >= 1 && m <= 4 && !(rec.live || []).some(q => q.m === m))
     await setOutcome(rec, {live: [...(rec.live || []), {m, t: now(), p: lp.p, p0: lp.p0, price: lp.px}]});
 }
-let lastPrelim = 0, busy = false;
+let lastPrelim = 0, busy = false, lastLoop = 0, bootAt = 0;
+const Pauses = []; // gaps where the browser/computer suspended this page
+// Scheduler heartbeat. Chrome slows main-page timers in background tabs (down to about once a minute after
+// 5 minutes hidden), but timers in a dedicated worker and incoming WebSocket messages keep their pace,
+// so both drive the scheduler.
+function heartbeat(fn, ms) {
+  try { const w = new Worker(URL.createObjectURL(new Blob([`setInterval(() => postMessage(0), ${ms});`], {type: "text/javascript"}))); w.onmessage = fn; Status.heartbeat = "worker"; }
+  catch (e) { Status.heartbeat = "timer"; }
+  setInterval(fn, ms); // backup when the worker can't start
+}
 async function loop() {
-  if (busy) return; busy = true;
+  const wall = Date.now();
+  if (busy || wall - lastLoop < 200) return;
+  if (lastLoop && wall - lastLoop > 15000) { Pauses.push({at: wall / 1000, gap: (wall - lastLoop) / 1000}); while (Pauses.length > 50) Pauses.shift(); }
+  lastLoop = wall; busy = true;
   try {
     const t = now(), nb = nextStart(t);
+    const cs = curStart(t);
+    if (!Preds.has(cs) && bootAt && bootAt < anc(cs) - S.lockOffset && t - anc(cs) < 300) {
+      const rec = {start: cs, end: cs + 300, lockedAt: t, strategy: S.official, dir: "NONE", prob: 0.5, status: "void",
+        voidReason: "missed: the page was paused (computer asleep or browser suspended the tab) when the prediction was due"};
+      rec.hash = lockHash(rec); Preds.set(cs, rec); await Store.putMany("preds", [rec]);
+    }
     if (t >= anc(nb) - S.lockOffset && !Preds.has(nb)) await lock(nb);
     else if (t - lastPrelim >= S.prelimEvery && t < anc(nb) - S.lockOffset) { lastPrelim = t; prelim = predictFor(nb); if (!prelim.err) { trail.push({s: nb, d: prelim.dir, p: prelim.prob}); while (trail.length > 120) trail.shift(); } }
     await processBoundaries();
@@ -906,6 +925,8 @@ function renderTop() {
   if (!fresh("coinbase")) w.push(cb && cb.last ? `Coinbase feed silent for ${Math.round(Date.now() / 1000 - cb.last)}s: predictions locked now will be flagged and boundary prices may come from candles.` : `Connecting to Coinbase… ${esc(cb && cb.err || "")}`);
   for (const n of ["kraken", "binance_us"]) { const s = M.src[n]; if (s && !fresh(n) && s.reconnects > 1) w.push(`${n}: ${esc(s.err || "not connected")}`); }
   if (!Store.ok) w.push("Browser storage unavailable: predictions will be lost when you close this tab. " + esc(Store.err || ""));
+  { const recent = Pauses.filter(p => Date.now() / 1000 - p.at < 3600); if (recent.length) { const p = recent[recent.length - 1];
+      w.push(`This page was paused for ${Math.round(p.gap)}s at ${F.time(p.at)} (computer asleep or Chrome suspended the tab); intervals due during the pause are marked "missed". To prevent it: keep the Mac awake, and in Chrome Settings → Performance add this site under "Always keep these sites active".`); } }
   if (Status.hist.state === "failed") w.push("Could not download price history: " + esc(Status.hist.err));
   if (Cloud.on() && Cloud.st.state === "error") w.push("Cloud sync failing (results are still saved in this browser): " + esc(Cloud.st.err));
   if (Math.abs(clockOffset()) > 1) w.push(`Your computer clock differs from Coinbase by ${clockOffset().toFixed(1)}s; timing is corrected to exchange time.`);
@@ -1279,7 +1300,9 @@ window.__btc = {Preds, Status, M, S, Cloud, livePred, get Model() { return Model
   let lastSec = 0;
   setInterval(() => { const cut = Math.floor(now()) - 1, add = M.sec1.filter(b => b.t > lastSec && b.t < cut).map(b => ({t: b.t, p: b.c})); if (add.length) { lastSec = add[add.length - 1].t; Store.putMany("secs", add).catch(() => {}); } }, 10000);
   setInterval(() => Store.prune("secs", Math.floor(now()) - 3 * 86400).catch(() => {}), 3600000);
-  setInterval(loop, 250); setInterval(renderLive, 500); setInterval(() => { if (tab === "Live") renderLiveSlow(); }, 2000); renderLiveSlow();
+  bootAt = now(); heartbeat(loop, 250);
+  setInterval(() => { if (!document.hidden) renderLive(); }, 500); setInterval(() => { if (tab === "Live" && !document.hidden) renderLiveSlow(); }, 2000); renderLiveSlow();
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderLive(); if (tab === "Live") renderLiveSlow(); } });
   addEventListener("resize", () => drawChart());
   await history(S.historyDays);
   await recover(); setInterval(async () => { await Hist.ensure(1); await recover(); }, 5 * 60000);
