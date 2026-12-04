@@ -186,13 +186,137 @@ const Store = {
   },
   tx(store, mode, fn) { return new Promise((res, rej) => { const t = this.db.transaction(store, mode); const s = t.objectStore(store); const out = fn(s);
     t.oncomplete = () => res(out && out.result !== undefined ? out.result : undefined); t.onerror = () => rej(t.error); }); },
-  async putMany(store, rows) { if (!rows.length) return; if (!this.ok) { const key = store === "preds" ? "start" : "t"; rows.forEach(r => this.mem[store].set(r[key], r)); return; }
+  async putMany(store, rows) { if (!rows.length) return; if (typeof Cloud !== "undefined") Cloud.mark(store, rows); if (!this.ok) { const key = store === "preds" ? "start" : "t"; rows.forEach(r => this.mem[store].set(r[key], r)); return; }
     await this.tx(store, "readwrite", s => { rows.forEach(r => s.put(r)); }); },
   async all(store) { if (!this.ok) return [...this.mem[store].values()]; return this.tx(store, "readonly", s => s.getAll()); },
   async range(store, lo, hi) { if (!this.ok) return [...this.mem[store].values()].filter(r => r.t >= lo && r.t <= hi); return this.tx(store, "readonly", s => s.getAll(IDBKeyRange.bound(lo, hi))); },
   async prune(store, below) { if (!this.ok) { for (const k of this.mem[store].keys()) if (k < below) this.mem[store].delete(k); return; } await this.tx(store, "readwrite", s => { s.delete(IDBKeyRange.upperBound(below, true)); }); },
   async kvGet(k, d) { if (!this.ok) return this.mem.kv.has(k) ? this.mem.kv.get(k) : d; const v = await this.tx("kv", "readonly", s => s.get(k)); return v === undefined ? d : v; },
-  async kvSet(k, v) { if (!this.ok) { this.mem.kv.set(k, v); return; } await this.tx("kv", "readwrite", s => s.put(v, k)); },
+  async kvSet(k, v) { if (typeof Cloud !== "undefined") Cloud.markKv(k); if (!this.ok) { this.mem.kv.set(k, v); return; } await this.tx("kv", "readwrite", s => s.put(v, k)); },
+};
+
+
+// ======================================================================
+// cloud sync: a private GitHub repo holds every result, the model and settings
+//   preds/YYYY-MM-DD.json   all predictions locked that UTC day (locked fields + outcome + lock hash)
+//   model/latest.json       current model (weights, calibration, ensemble weights, OOS stats)
+//   model/history/*.json    every trained model
+//   settings.json           timing settings + start-delay calibration samples
+// ======================================================================
+const b64e = s => { const b = new TextEncoder().encode(s); let o = ""; for (let i = 0; i < b.length; i += 0x8000) o += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(o); };
+const b64d = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g, "")), c => c.charCodeAt(0)));
+const dayKey = t => new Date(t * 1000).toISOString().slice(0, 10);
+const RANK = {locked: 1, open: 2, scored: 3, void: 3};
+const DATA_README = `# BTC 5-Minute Direction Lab: data
+
+Written automatically by the app (https://bcrew11.github.io/btc-predictor/). Plain JSON, so a future app or database can import it directly.
+
+- preds/YYYY-MM-DD.json: every prediction locked that UTC day. Fields fixed at lock time: start, end, lockedAt, strategy, dir, prob, predClose, priceAtLock, regime, support, resistance, dataOk, age, calls (every strategy's call), x (all indicator values), ex (explanation), delay, aOpen/aClose (exact price-reading times). hash is a fingerprint of the lock-time fields: the app rejects any record whose fields no longer match it. Outcome fields: status, open, close, openTradeTime, closeTradeTime, actual, correct, callsCorrect, move, closeSrc, scoredAt. Times are unix seconds.
+- model/latest.json: current model (logistic weights and scaling, calibration curves, ensemble weights, out-of-sample stats). model/history/ keeps every trained version.
+- settings.json: timing settings and start-delay calibration samples.
+`;
+function mergeRec(a, b) { // never rewrites a locked prediction; first lock wins, most complete outcome wins
+  if (!a) return b; if (!b) return a;
+  if (a.hash !== b.hash) return (a.lockedAt || 0) <= (b.lockedAt || 0) ? a : b;
+  return (RANK[b.status] || 0) > (RANK[a.status] || 0) ? b : a;
+}
+const Cloud = {
+  cfg: null, applying: false, dirtyDays: new Set(), settingsDirty: false, modelDirty: false, shas: {},
+  st: {state: "off", lastPush: null, lastPull: null, err: null, rejected: 0, files: 0},
+  on() { return !!(this.cfg && this.cfg.repo && this.cfg.token); },
+  async api(path, opts = {}) {
+    const r = await fetch(`https://api.github.com/repos/${this.cfg.repo}/${path}`, {...opts, cache: "no-store",
+      headers: {Authorization: `Bearer ${this.cfg.token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", ...(opts.body ? {"Content-Type": "application/json"} : {})}});
+    if (r.status === 404) return null;
+    if (!r.ok) { const t = await r.text(); const e = new Error(`GitHub ${r.status}: ${t.slice(0, 140)}`); e.status = r.status; throw e; }
+    return r.status === 204 ? {} : r.json();
+  },
+  async get(path) {
+    const d = await this.api(`contents/${path}`); if (!d || Array.isArray(d)) return d;
+    const txt = d.content ? b64d(d.content) : b64d((await this.api(`git/blobs/${d.sha}`)).content); // files >1 MB come via the blob API
+    this.shas[path] = d.sha; return {sha: d.sha, json: JSON.parse(txt)};
+  },
+  async put(path, obj, msg) {
+    const body = {message: msg, content: b64e(typeof obj === "string" ? obj : JSON.stringify(obj))}; if (this.shas[path]) body.sha = this.shas[path];
+    const r = await this.api(`contents/${path}`, {method: "PUT", body: JSON.stringify(body)}); this.shas[path] = r.content.sha; return r;
+  },
+  async init() {
+    this.cfg = await Store.kvGet("cloud", null);
+    if (!this.on()) { this.st.state = "off"; return; }
+    try { await this.test(); await this.pull(true); } catch (e) { this.fail(e); }
+    setInterval(() => this.sync(), 15 * 60000);
+    addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") this.push().catch(e => this.fail(e)); });
+  },
+  fail(e) { this.st.state = "error"; this.st.err = e.message || String(e); },
+  async test() {
+    const r = await fetch(`https://api.github.com/repos/${this.cfg.repo}`, {headers: {Authorization: `Bearer ${this.cfg.token}`, Accept: "application/vnd.github+json"}});
+    if (r.status === 404) throw new Error(`Repo ${this.cfg.repo} not found, or the token can't see it.`);
+    if (r.status === 401) throw new Error("GitHub rejected the token (expired or mistyped).");
+    if (!r.ok) throw new Error("GitHub " + r.status);
+    const j = await r.json(); if (j.permissions && !j.permissions.push) throw new Error("The token can read the repo but not write to it (needs Contents: read and write).");
+    this.st.private = j.private; this.st.state = "ok"; this.st.err = null;
+  },
+  mark(store, rows) { if (this.applying) return; if (store === "preds") rows.forEach(r => this.dirtyDays.add(dayKey(r.start))); },
+  markKv(k) { if (this.applying) return; if (k === "model") this.modelDirty = true; if (k === "settings" || k === "calib") { this.settingsDirty = true; Store.kvSet("settingsAt", Date.now()); } },
+  async pull(full = false) {
+    if (!this.on()) return;
+    const list = await this.api("contents/preds") || [];
+    let added = 0, rejected = 0; const write = [];
+    for (const f of list.filter(f => f.name.endsWith(".json"))) {
+      const path = "preds/" + f.name; if (!full && this.shas[path] === f.sha) continue;
+      const d = await this.get(path); if (!d) continue;
+      for (const r of d.json.records || []) {
+        if (!r.hash || lockHash(r) !== r.hash) { rejected++; continue; }
+        const cur = Preds.get(r.start), m = mergeRec(cur, r);
+        if (m !== cur) { Preds.set(r.start, m); write.push(m); added++; }
+        if (m !== r && (m.hash !== r.hash || (RANK[m.status] || 0) > (RANK[r.status] || 0))) this.dirtyDays.add(dayKey(r.start)); // local copy is more complete: push it back
+      }
+    }
+    this.applying = true;
+    try {
+      await Store.putMany("preds", write);
+      const m = await this.get("model/latest.json");
+      if (m && m.json.model && (!Model || m.json.model.trainedAt > Model.trainedAt)) { Model = m.json.model; await Store.kvSet("model", Model); }
+      const st = await this.get("settings.json"), localAt = await Store.kvGet("settingsAt", 0);
+      if (st && st.json.updatedAt > localAt) { Object.assign(S, st.json.settings || {}); await Store.kvSet("settings", {...S}); await Store.kvSet("calib", st.json.calib || []); await Store.kvSet("settingsAt", st.json.updatedAt); }
+      else if (!st) this.settingsDirty = true;
+    } finally { this.applying = false; }
+    // anything local that the repo doesn't have yet
+    const remoteDays = new Set(list.map(f => f.name.replace(".json", "")));
+    for (const p of Preds.values()) if (!remoteDays.has(dayKey(p.start))) this.dirtyDays.add(dayKey(p.start));
+    if (Model && !(await this.api("contents/model/latest.json"))) this.modelDirty = true;
+    Object.assign(this.st, {lastPull: Date.now(), rejected: this.st.rejected + rejected, files: list.length, pulled: added});
+  },
+  async push() {
+    if (!this.on()) return;
+    for (const day of [...this.dirtyDays].sort()) {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const path = `preds/${day}.json`, remote = await this.get(path), byStart = new Map();
+        for (const r of remote ? remote.json.records || [] : []) if (r.hash && lockHash(r) === r.hash) byStart.set(r.start, r);
+        let changed = !remote;
+        for (const p of Preds.values()) { if (dayKey(p.start) !== day || !p.hash) continue; const m = mergeRec(byStart.get(p.start), p); if (m !== byStart.get(p.start)) { byStart.set(p.start, m); changed = true; } }
+        if (!remote) delete this.shas[path];
+        if (!changed) break;
+        try { await this.put(path, {version: 1, day, records: [...byStart.values()].sort((a, b) => a.start - b.start)}, `results ${day}`); break; }
+        catch (e) { if (e.status !== 409 && e.status !== 422) throw e; } // another device wrote first: re-read, merge, retry
+      }
+      this.dirtyDays.delete(day);
+    }
+    if (this.modelDirty && Model) {
+      await this.get("model/latest.json"); await this.put("model/latest.json", {version: 1, savedAt: Date.now(), model: Model}, "model update");
+      const hp = `model/history/${new Date(Model.trainedAt * 1000).toISOString().replace(/[:.]/g, "-")}.json`;
+      if (!(await this.api(`contents/${hp}`))) await this.put(hp, {version: 1, model: Model}, "model snapshot");
+      this.modelDirty = false;
+    }
+    if (this.settingsDirty) {
+      await this.get("settings.json");
+      await this.put("settings.json", {version: 1, updatedAt: await Store.kvGet("settingsAt", Date.now()), settings: {...S}, calib: await Store.kvGet("calib", [])}, "settings");
+      this.settingsDirty = false;
+    }
+    if (!(await this.api("contents/README.md"))) await this.put("README.md", DATA_README, "readme").catch(() => {});
+    this.st.lastPush = Date.now(); this.st.state = "ok"; this.st.err = null;
+  },
+  async sync() { if (!this.on() || this.busy) return; this.busy = true; try { await this.pull(); await this.push(); } catch (e) { this.fail(e); } this.busy = false; },
 };
 
 // ======================================================================
@@ -481,6 +605,52 @@ function platt(scores, corr) { // P(correct) = sigmoid(a + b|s|), Newton steps
   if (!fin(a) || !fin(b)) return null; if (b < 0) return [Math.min(a, 0), 0]; return [a, b];
 }
 const applyPlatt = (P, s) => P ? 1 / (1 + Math.exp(-(P[0] + P[1] * Math.abs(s)))) : 0.5;
+
+// ======================================================================
+// live in-interval model: P(close >= opening price | price now, time left, conditions)
+// Training samples: every interval at 1, 2, 3 and 4 minutes in (4x the start-only samples).
+// Baseline: a pure random walk, P = Phi(distance from open / (volatility * sqrt(time left))).
+// ======================================================================
+const LIVE_FEATS = ["lz", "zr", "d", "rem", "r1", "r5", "flow_imb_5", "bb_z_1m", "rsi_1m", "vol_z5", "rv_ratio"];
+function liveSample(open, price, remMin, x) {
+  const d = Math.log(price / open) * 1e4, sig = fin(x.rv15) && x.rv15 > 0 ? x.rv15 : 3, rm = Math.max(remMin, 1 / 60);
+  const zr = d / (sig * Math.sqrt(rm)), p0 = Math.min(1 - 1e-4, Math.max(1e-4, Phi(zr)));
+  return {x: {lz: Math.log(p0 / (1 - p0)), zr, d, rem: rm, r1: x.r1, r5: x.r5, flow_imb_5: x.flow_imb_5, bb_z_1m: x.bb_z_1m, rsi_1m: x.rsi_1m, vol_z5: x.vol_z5, rv_ratio: x.rv_ratio}, p0};
+}
+function intervalSamples(C, f, delay = S.delay) {
+  const out = [], tEnd = C.t0 + C.n * 60;
+  for (let t = Math.ceil((C.t0 + 180) / 300) * 300; t < tEnd; t += 300) {
+    const io = (aMin(t, delay) - 60 - C.t0) / 60, ic = io + 5; if (io < 0 || ic >= C.n) continue;
+    const op = C.c[io], cp = C.c[ic]; if (!fin(op) || !fin(cp)) continue;
+    for (let m = 1; m <= 4; m++) { const i = io + m; if (!fin(C.c[i])) continue;
+      const x = {}; for (const k of ["rv15", "r1", "r5", "flow_imb_5", "bb_z_1m", "rsi_1m", "vol_z5", "rv_ratio"]) x[k] = f[k][i];
+      const sm = liveSample(op, C.c[i], 5 - m, x); out.push({t, m, x: sm.x, p0: sm.p0, y: cp >= op ? 1 : 0}); }
+  }
+  return out;
+}
+async function walkLive(L, windowDays = 30) { // walk-forward: each day predicted by a model trained only on earlier days
+  const days = [...new Set(L.map(r => Math.floor(r.t / 86400)))].sort((a, b) => a - b), pm = new Map();
+  for (let k = 7; k < days.length; k++) {
+    const d = days[k], tr = L.filter(r => { const dd = Math.floor(r.t / 86400); return dd < d && dd >= d - windowDays; });
+    if (tr.length < 1000) continue; const mdl = fitLogit(tr, LIVE_FEATS, 0.002, 60);
+    for (const r of L) if (Math.floor(r.t / 86400) === d) pm.set(r, predLogit(mdl, r));
+    await sleep(0);
+  }
+  return pm;
+}
+function liveEval(L, pm, s = -Infinity, e = Infinity) {
+  const out = [];
+  for (let m = 1; m <= 4; m++) {
+    const rs = L.filter(r => r.m === m && r.t >= s && r.t < e && pm.has(r)); if (!rs.length) continue;
+    const cm = rs.map(r => (pm.get(r) >= 0.5 ? 1 : 0) === r.y ? 1 : 0), cb = rs.map(r => (r.p0 >= 0.5 ? 1 : 0) === r.y ? 1 : 0);
+    const bm = rs.reduce((a, r) => a + (pm.get(r) - r.y) ** 2, 0) / rs.length, bb = rs.reduce((a, r) => a + (r.p0 - r.y) ** 2, 0) / rs.length;
+    // paired test: does the model's squared error beat the baseline's? (normal approx on per-sample differences)
+    const dif = rs.map(r => (r.p0 - r.y) ** 2 - (pm.get(r) - r.y) ** 2), mu = dif.reduce((a, b) => a + b, 0) / dif.length,
+      sd = Math.sqrt(dif.reduce((a, b) => a + (b - mu) ** 2, 0) / Math.max(1, dif.length - 1)), z = mu / (sd / Math.sqrt(dif.length) || 1);
+    out.push({m, n: rs.length, model: acc(cm), base: acc(cb), brierModel: bm, brierBase: bb, pBetter: 1 - Phi(z)});
+  }
+  return out;
+}
 const STRATS = [...Object.keys(RULES), "ml_logreg", "ensemble"];
 const COMPS = STRATS.filter(k => !["random", "always_up", "ensemble"].includes(k));
 
@@ -532,7 +702,9 @@ async function train() {
       const p = betaPost(k, m); weights[c] = {w: p.pBetter >= 0.9 ? p.mean - 0.5 : 0, acc: m ? k / m : NaN, n: m, shrunk: p.mean, pBetter: p.pBetter}; }
     const cols = W.cols, final = fitLogit(R.slice(-30 * day), cols, 0.004, 200);
     const absMove = R.slice(-7 * day).reduce((a, r) => a + Math.abs(r.ret), 0) / Math.min(R.length, 7 * day);
-    Model = {trainedAt: now(), strict: S.strict, delay: S.delay, logit: final, cal, weights, oos30, absMove, n: R.length, range: [R[0].t, R[R.length - 1].t], cols};
+    let live = null; try { const L = intervalSamples(C, f), pm = await walkLive(L);
+      live = {logit: fitLogit(L.filter(r => r.t >= R[R.length - 1].t - 30 * 86400), LIVE_FEATS, 0.002, 150), eval: liveEval(L, pm, R[R.length - 1].t - 30 * 86400), n: L.length}; } catch (e) { console.error(e); }
+    Model = {trainedAt: now(), strict: S.strict, delay: S.delay, logit: final, cal, weights, oos30, absMove, n: R.length, range: [R[0].t, R[R.length - 1].t], cols, live};
     await Store.kvSet("model", Model);
     Status.train = {state: "done", at: now()};
   } catch (e) { console.error(e); Status.train = {state: "error", msg: String(e)}; }
@@ -631,6 +803,22 @@ async function recover() { // intervals missed while the tab was closed: exact b
     else if (t - rec.end > 6 * 3600) await setOutcome(rec, {status: "void", voidReason: "no price data for this interval"});
   }
 }
+function livePred(rec) {
+  const cb = M.src.coinbase, px = cb && fresh("coinbase") ? cb.price : null, x = prelim && !prelim.err ? prelim.x : null;
+  if (!rec || rec.status !== "open" || !fin(rec.open) || !px || !x) return null;
+  const rem = ((rec.aClose ?? rec.end) - now()) / 60; if (rem <= 0) return null;
+  const sm = liveSample(rec.open, px, rem, x), mdl = Model && Model.live && (Model.delay || 0) === (rec.delay || 0) ? Model.live : null;
+  return {p: mdl ? predLogit(mdl.logit, sm) : null, p0: sm.p0, px, rem, d: px - rec.open};
+}
+const liveTrail = [];
+async function liveCheckpoint() {
+  const rec = Preds.get(curStart(now())); if (!rec || rec.status !== "open") return;
+  const lp = livePred(rec); if (!lp) return;
+  if (!liveTrail.length || liveTrail[liveTrail.length - 1].s !== rec.start || now() - liveTrail[liveTrail.length - 1].t >= 2) { liveTrail.push({s: rec.start, t: now(), p: lp.p ?? lp.p0}); while (liveTrail.length > 200) liveTrail.shift(); }
+  const m = Math.floor((now() - (rec.aOpen ?? rec.start)) / 60);
+  if (m >= 1 && m <= 4 && !(rec.live || []).some(q => q.m === m))
+    await setOutcome(rec, {live: [...(rec.live || []), {m, t: now(), p: lp.p, p0: lp.p0, price: lp.px}]});
+}
 let lastPrelim = 0, busy = false;
 async function loop() {
   if (busy) return; busy = true;
@@ -639,6 +827,7 @@ async function loop() {
     if (t >= anc(nb) - S.lockOffset && !Preds.has(nb)) await lock(nb);
     else if (t - lastPrelim >= S.prelimEvery && t < anc(nb) - S.lockOffset) { lastPrelim = t; prelim = predictFor(nb); if (!prelim.err) { trail.push({s: nb, d: prelim.dir, p: prelim.prob}); while (trail.length > 120) trail.shift(); } }
     await processBoundaries();
+    await liveCheckpoint();
   } catch (e) { console.error(e); }
   busy = false;
 }
@@ -718,6 +907,7 @@ function renderTop() {
   for (const n of ["kraken", "binance_us"]) { const s = M.src[n]; if (s && !fresh(n) && s.reconnects > 1) w.push(`${n}: ${esc(s.err || "not connected")}`); }
   if (!Store.ok) w.push("Browser storage unavailable: predictions will be lost when you close this tab. " + esc(Store.err || ""));
   if (Status.hist.state === "failed") w.push("Could not download price history: " + esc(Status.hist.err));
+  if (Cloud.on() && Cloud.st.state === "error") w.push("Cloud sync failing (results are still saved in this browser): " + esc(Cloud.st.err));
   if (Math.abs(clockOffset()) > 1) w.push(`Your computer clock differs from Coinbase by ${clockOffset().toFixed(1)}s; timing is corrected to exchange time.`);
   let html = w.length ? `<div class="warnbar">${w.map(s => "⚠ " + s).join("<br>")}</div>` : "";
   if (Status.hist.state === "running") html += `<div class="infobar">${esc(Status.hist.msg || "Downloading price history")} (${F.pct(Status.hist.p, 0)})</div>`;
@@ -733,7 +923,7 @@ function renderPred() {
   if (!p) { $("pred").innerHTML = `<h3>Next interval</h3><div class="empty">Computing first prediction…</div>`; return; }
   if (p.err) { $("pred").innerHTML = `<h3>Next interval</h3><div class="empty">${esc(p.err)}</div>`; return; }
   const locked = p.locked && p.start === nb, up = p.dir === "UP", tr = trail.filter(x => x.s === p.start);
-  $("pred").innerHTML = `<h3>Next interval ${F.hm(p.start)}–${F.hm(p.end)} <span class="tag ${locked ? "locked" : "prelim"}">${locked ? "LOCKED" : "PRELIMINARY"}</span></h3>
+  $("pred").innerHTML = `<div class="small muted" style="margin-bottom:6px">Will the price at ${F.time(anc(p.end))} be at or above the opening price at ${F.time(anc(p.start))}?</div><h3>Next interval ${F.hm(p.start)}–${F.hm(p.end)} <span class="tag ${locked ? "locked" : "prelim"}">${locked ? "LOCKED" : "PRELIMINARY"}</span></h3>
     <div class="big ${up ? "up" : "down"}">${up ? "▲ UP" : "▼ DOWN"}</div>
     <div class="kv"><div><label>Probability correct</label><b>${F.pct(p.prob)}</b>${p.calibrated ? "" : ' <span class="small muted">uncalibrated</span>'}</div><div><label>Strategy</label><b>${lab(p.strategy)}</b></div>
     <div><label>Predicted close</label><b>${F.usd(p.predClose)}</b></div><div><label>Expected move</label><b class="${cls(p.expBps)}">${F.sg(p.predClose - p.price)} (${F.sg(p.expBps, 1)} bps)</b></div>
@@ -748,10 +938,18 @@ function renderCur() {
   const st = curStart(now()), c = Preds.get(st), cb = M.src.coinbase, px = cb && fresh("coinbase") ? cb.price : null;
   if (!c) { $("cur").innerHTML = `<h3>Current interval</h3><div class="empty">No prediction was locked for this interval (the page was opened mid-interval).</div>`; return; }
   if (c.status === "void") { $("cur").innerHTML = `<h3>Current interval</h3><div class="empty">Void: ${esc(c.voidReason)}</div>`; return; }
-  const mv = fin(c.open) && px ? px - c.open : null, win = mv == null ? null : (c.dir === "UP" ? mv >= 0 : mv < 0);
+  const mv = fin(c.open) && px ? px - c.open : null, win = mv == null ? null : (c.dir === "UP" ? mv >= 0 : mv < 0), lp = livePred(c), lpp = lp ? (lp.p ?? lp.p0) : null;
+  const tr = liveTrail.filter(q => q.s === c.start);
+  const liveHtml = lp ? `<div class="card" style="background:var(--panel2);margin:10px 0;padding:10px">
+      <div class="row" style="justify-content:space-between"><span class="small muted">LIVE: chance it closes at or above ${F.usd(c.open)}</span><span class="small muted">${Math.floor(lp.rem)}:${String(Math.floor(lp.rem % 1 * 60)).padStart(2, "0")} left</span></div>
+      <div class="row" style="gap:14px"><span class="price ${lpp >= 0.5 ? "up" : "down"}" style="font-size:34px">${F.pct(lpp, 0)} UP</span>
+      <span class="small muted">random-walk baseline ${F.pct(lp.p0, 0)}${lp.p == null ? "<br>(model not trained yet)" : ""}</span></div>
+      ${tr.length > 1 ? `<div class="trail">${tr.map(q => `<i class="${q.p >= 0.5 ? "up-bg" : "down-bg"}" style="opacity:${0.3 + Math.min(0.7, Math.abs(q.p - 0.5) * 2)}"></i>`).join("")}</div>` : ""}
+      ${(c.live || []).length ? `<div class="small muted" style="margin-top:6px">Checkpoints: ${c.live.map(q => `${q.m}m ${F.pct(q.p ?? q.p0, 0)}`).join(" · ")}</div>` : ""}</div>` : "";
   $("cur").innerHTML = `<h3>Current interval ${F.hm(c.start)}–${F.hm(c.end)}</h3>
     <div class="row" style="justify-content:space-between"><div class="mid ${c.dir === "UP" ? "up" : "down"}">${c.dir === "UP" ? "▲ UP" : "▼ DOWN"} <span class="small muted">${F.pct(c.prob)}</span></div>${win == null ? "" : `<span class="pill ${win ? "up-bg" : "down-bg"}">${win ? "currently winning" : "currently losing"}</span>`}</div>
-    <div class="kv" style="margin-top:8px"><div><label>Open (price at ${F.time(c.aOpen ?? c.start)})</label><b>${F.usd(c.open)}</b></div><div><label>Now</label><b>${F.usd(px)}</b></div>
+    ${liveHtml}
+    <div class="kv" style="margin-top:8px"><div><label>Price to beat (open at ${F.time(c.aOpen ?? c.start)})</label><b>${F.usd(c.open)}</b></div><div><label>Now</label><b>${F.usd(px)}</b></div>
     <div><label>Move since open</label><b class="${cls(mv)}">${F.sg(mv)}</b></div><div><label>Predicted close</label><b>${F.usd(c.predClose)}</b></div></div>
     ${c.openTradeTime ? `<div class="note">Opening price = last Coinbase trade at or before ${F.time(c.aOpen ?? c.start)} (trade at ${new Date(c.openTradeTime * 1000).toISOString().slice(11, 23)} UTC).</div>` : '<div class="note">Waiting for the first trade after the boundary to confirm the opening price…</div>'}
     ${c.dataOk ? "" : '<div class="note down">Locked with stale data or under 24h of history: excluded from headline accuracy.</div>'}`;
@@ -851,6 +1049,11 @@ function renderAnalytics() {
     <div class="note">Smallest edge this sample can reliably detect: about ±${F.pct(o.mde)}. About 2,500 results are needed to resolve a 2-point edge.</div>
     <div class="g2"><div class="card"><h3>Rolling accuracy (50)</h3>${lineSVG([{n: "rolling", c: "#5aa9ff", pts: roll}], {ref: 0.5, yf: v => (v * 100).toFixed(0) + "%"})}</div>
     <div class="card"><h3>Cumulative correct minus 50%</h3>${lineSVG([{n: "excess", c: "#16c784", pts: cum}], {ref: 0, yf: v => v.toFixed(0)})}<div class="note">An edge drifts steadily upward; luck wanders around zero.</div></div></div>
+    ${(() => { const rows_ = []; for (let m = 1; m <= 4; m++) { const q = sc.map(p => [(p.live || []).find(z => z.m === m), p]).filter(([z]) => z);
+        if (!q.length) continue; const cm = q.filter(([z]) => z.p != null).map(([z, p]) => ((z.p >= 0.5) === (p.actual === "UP")) ? 1 : 0), cb = q.map(([z, p]) => ((z.p0 >= 0.5) === (p.actual === "UP")) ? 1 : 0);
+        rows_.push(`<tr><td>${m} min in</td><td>${q.length}</td><td>${F.pct(acc(cm).acc)}</td><td>${F.pct(acc(cb).acc)}</td></tr>`); }
+      return rows_.length ? `<div class="card"><h3>Live in-interval predictions (checkpoints)</h3><table><tr><th>When</th><th>n</th><th>Model accuracy</th><th>Random-walk baseline</th></tr>${rows_.join("")}</table>
+        <div class="note">High accuracy late in an interval mostly reflects how far the price already is from the open. The question is whether the model beats the random-walk baseline.</div></div>` : ""; })()}
     <div class="g3"><div class="card"><h3>Calibration</h3>${calSVG(calTable(sc.map(p => p.prob), c))}</div>
     <div class="card"><h3>By stated confidence</h3>${accRows(groupAcc(items, p => p.prob < 0.52 ? "a <52%" : p.prob < 0.55 ? "b 52–55%" : p.prob < 0.6 ? "c 55–60%" : "d ≥60%"), "Confidence")}</div>
     <div class="card"><h3>By market regime</h3>${accRows(groupAcc(items, p => p.regime), "Regime")}</div>
@@ -889,7 +1092,9 @@ function renderSettings() {
     <div class="row"><button id="c-find">Find when Coinbase was at that price</button></div><div id="c-out"></div>
     <h4>Saved samples</h4><div id="c-samples"></div></div>
     <div class="card"><h3>Model</h3>${!m ? `<div class="empty">Not trained yet (${esc(Status.train.msg || Status.train.state)}).</div>` : `<div class="kv"><div><label>Trained</label><b>${F.dt(m.trainedAt)}</b></div><div><label>Intervals used</label><b>${m.n}</b></div><div><label>Data</label><b>${F.day(m.range[0])}–${F.day(m.range[1])}</b></div><div><label>Features</label><b>${m.cols.length}</b></div></div>
+    ${m.live && m.live.eval ? `<h4>Live in-interval model (walk-forward, last 30 days)</h4><table><tr><th>When</th><th>n</th><th>Model</th><th>Random walk</th><th>Brier model / RW</th></tr>${m.live.eval.map(r => `<tr><td>${r.m} min in</td><td>${r.n}</td><td>${F.pct(r.model.acc)}</td><td>${F.pct(r.base.acc)}</td><td class="${r.brierModel < r.brierBase ? "up" : "down"}">${F.n(r.brierModel, 4)} / ${F.n(r.brierBase, 4)}</td></tr>`).join("")}</table>` : ""}
     <h4>Out-of-sample accuracy (walk-forward, last 30 days)</h4><table><tr><th>Strategy</th><th>n</th><th>Acc</th><th>95% CI</th><th>Ensemble weight</th></tr>${STRATS.map(k => { const a = m.oos30[k]; return a ? `<tr><td>${lab(k)}</td><td>${a.n}</td><td class="${a.lo > 0.5 ? "up" : ""}">${F.pct(a.acc)}</td><td class="muted">${F.pct(a.lo)}–${F.pct(a.hi)}</td><td>${m.weights[k] && m.weights[k].w > 0 ? (m.weights[k].w * 100).toFixed(2) : ""}</td></tr>` : ""; }).join("")}</table>`}</div>
+    <div class="card"><h3>Cloud sync (GitHub)</h3>${cloudCard()}</div>
     <div class="card"><h3>Stored data</h3><div class="kv"><div><label>1-minute candles</label><b>${cnt.toLocaleString()}</b></div><div><label>Range</label><b>${cnt ? F.day(first) + "–" + F.day(last) : "—"}</b></div><div><label>History source</label><b>${esc(histSource || "—")}</b></div><div><label>Storage</label><b>${Store.ok ? "IndexedDB (this browser)" : "memory only"}</b></div></div>
     <div class="note">Data lives in this browser for this file. Use Analytics → Back up data to keep a copy. Order-book and sub-minute data are never back-filled or simulated.</div></div>
     <div class="card"><h3>Data sources</h3><table><tr><th>Source</th><th>Status</th><th>Last msg</th><th>Reconnects</th><th>Last error</th></tr>${Object.entries(M.src).map(([n, s]) => `<tr><td>${n}</td><td class="${s.connected ? "up" : "down"}">${s.connected ? "connected" : "down"}</td><td>${s.last ? Math.round(Date.now() / 1000 - s.last) + "s ago" : "—"}</td><td>${s.reconnects}</td><td class="small muted">${esc(s.err || "")}</td></tr>`).join("")}</table></div></div>`;
@@ -897,9 +1102,40 @@ function renderSettings() {
     S.historyDays = Math.min(120, Math.max(3, +$("s-days").value)); S.staleAfter = Math.min(120, Math.max(3, +$("s-stale").value)); const st = $("s-strict").checked;
     const dl = Math.round(Math.min(150, Math.max(-150, +$("s-delay").value || 0)) * 10) / 10, ch = st !== S.strict || dl !== S.delay; S.strict = st; S.delay = dl;
     await Store.kvSet("settings", {...S}); $("s-msg").textContent = "Saved." + (ch ? " Retraining for the new timing…" : ""); if (ch) { prelim = null; train(); } };
-  $("c-find").onclick = calibrate; renderSamples();
+  $("c-find").onclick = calibrate; renderSamples(); bindCloud();
   $("s-train").onclick = () => { train(); $("s-msg").textContent = "Training started."; };
   $("s-hist").onclick = () => { history(S.historyDays); $("s-msg").textContent = "Downloading…"; };
+}
+
+// --- cloud sync settings ---
+function cloudCard() {
+  const c = Cloud.cfg || {}, st = Cloud.st, ago = t => t ? Math.round((Date.now() - t) / 60000) + " min ago" : "never";
+  return Cloud.on() ? `<div class="kv"><div><label>Repository</label><b>${esc(c.repo)}</b></div><div><label>Status</label><b class="${st.state === "ok" ? "up" : "down"}">${st.state === "ok" ? "connected" : esc(st.state)}</b></div>
+      <div><label>Last upload</label><b>${ago(st.lastPush)}</b></div><div><label>Last download</label><b>${ago(st.lastPull)}</b></div>
+      <div><label>Result files in repo</label><b>${st.files || 0}</b></div><div><label>Waiting to upload</label><b>${Cloud.dirtyDays.size} day file(s)${Cloud.modelDirty ? " + model" : ""}${Cloud.settingsDirty ? " + settings" : ""}</b></div></div>
+    ${st.err ? `<div class="note down">${esc(st.err)}</div>` : ""}${st.rejected ? `<div class="note down">${st.rejected} downloaded record(s) failed the integrity check and were ignored.</div>` : ""}
+    ${st.private === false ? '<div class="note down">This repository is public: anyone can read your results. Make it private in its GitHub settings.</div>' : ""}
+    <div class="row" style="margin-top:8px"><button class="primary" id="cl-sync">Sync now</button><button id="cl-off">Disconnect</button><span id="cl-msg" class="small muted"></span></div>
+    <div class="note">Uploads every 15 minutes and when you leave the tab; downloads on open. Results always save in this browser first, so nothing is lost if GitHub is unreachable.</div>`
+  : `<div class="note" style="margin-top:0">Saves every result, the model, and your settings to a private GitHub repo, so they survive clearing the browser and work on any device or a future app.</div>
+    <ol class="small" style="color:#b8c1d1;padding-left:18px"><li>Create a <b>private</b> repo, e.g. <code>btc-predictor-data</code>: <a href="https://github.com/new" target="_blank" rel="noopener">github.com/new</a></li>
+    <li>Create a fine-grained token: <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHub → Settings → Developer settings → Fine-grained tokens</a>. Repository access: <b>Only select repositories</b> → that repo. Permissions: <b>Contents: Read and write</b>. Pick an expiration.</li>
+    <li>Paste both below.</li></ol>
+    <div class="form"><label>Repository (owner/name)<input id="cl-repo" placeholder="bcrew11/btc-predictor-data" value="bcrew11/btc-predictor-data"></label><label>Token<input id="cl-tok" type="password" placeholder="github_pat_…" autocomplete="off"></label></div>
+    <div class="row"><button class="primary" id="cl-on">Connect</button><span id="cl-msg" class="small muted"></span></div>
+    <div class="note">The token is stored only in this browser. Limit it to the data repo so it can't touch anything else.</div>`;
+}
+function bindCloud() {
+  const msg = t => { const m = $("cl-msg"); if (m) m.textContent = t; };
+  if ($("cl-on")) $("cl-on").onclick = async () => {
+    const repo = $("cl-repo").value.trim().replace(/^https:\/\/github.com\//, "").replace(/\/$/, ""), token = $("cl-tok").value.trim();
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !token) { msg("Enter owner/repo and the token."); return; }
+    Cloud.cfg = {repo, token}; msg("Checking…");
+    try { await Cloud.test(); await Store.kvSet("cloud", Cloud.cfg); msg("Connected. Syncing…"); await Cloud.pull(true); await Cloud.push(); renderSettings(); setInterval(() => Cloud.sync(), 15 * 60000); }
+    catch (e) { Cloud.cfg = null; msg(e.message); }
+  };
+  if ($("cl-sync")) $("cl-sync").onclick = async () => { msg("Syncing…"); await Cloud.sync(); renderSettings(); };
+  if ($("cl-off")) $("cl-off").onclick = async () => { await Store.kvSet("cloud", null); Cloud.cfg = null; Cloud.st.state = "off"; renderSettings(); };
 }
 
 // --- start-delay calibration ---
@@ -954,6 +1190,7 @@ $("bt-run").onclick = async () => {
     const f = features(C), R = rows(C, f, strict).filter(r => r.y != null);
     const W = await walkForward(R, {windowDays: win, progress: (p, m) => prog(0.3 + 0.6 * p, m)});
     btRes = summarize(R, W, s, e, strict, h.error); btRes.flow = R.filter(r => r.t >= s && r.t < e && fin(r.x.flow_imb_5)).length;
+    prog(0.92, "in-interval model"); const L = intervalSamples(C, f); btRes.live = liveEval(L, await walkLive(L, win), s, e);
     prog(1, "done"); renderBT();
   } catch (x) { $("bt-out").innerHTML = `<div class="warnbar">${esc(x.message)}</div>`; }
   $("bt-run").disabled = false; setTimeout(() => pg.style.display = "none", 1500);
@@ -1000,6 +1237,9 @@ function renderBT() {
       <td>${r.weeksAbove == null ? "—" : `${F.pct(r.weeksAbove, 0)} of ${r.weeks.length}`}</td><td>${F.n(r.brier, 4)}</td><td>${F.pct(r.active.acc)} (${F.pct(r.cov, 0)})</td><td style="font-family:inherit;color:#b8c1d1">${r.verdict}</td></tr>`).join("")}</table></div></div>
     <div class="card"><h3>Cumulative correct minus 50% (out-of-sample)</h3>${lineSVG(st.map(([k, r], i) => ({n: lab(k), c: COLORS[i % COLORS.length], pts: r.cum})), {h: 240, ref: 0, yf: v => v.toFixed(0)})}
       <div class="note">A coin flip typically wanders about ±${Math.round(Math.sqrt(B.n) / 2)} from zero over ${B.n} intervals.</div></div>
+    ${B.live && B.live.length ? `<div class="card"><h3>Live in-interval model vs random walk (walk-forward, out-of-sample)</h3><table><tr><th>When</th><th>n</th><th>Model accuracy</th><th>Random-walk accuracy</th><th>Model Brier</th><th>Random-walk Brier</th><th>P(model better)</th></tr>
+      ${B.live.map(r => `<tr><td>${r.m} min in</td><td>${r.n}</td><td>${F.pct(r.model.acc, 2)}</td><td>${F.pct(r.base.acc, 2)}</td><td class="${r.brierModel < r.brierBase ? "up" : "down"}">${F.n(r.brierModel, 4)}</td><td>${F.n(r.brierBase, 4)}</td><td>${F.pct(r.pBetter, 1)}</td></tr>`).join("")}</table>
+      <div class="note">Each interval checked at 1, 2, 3 and 4 minutes in, on whether it closes at or above its opening price. The baseline uses only distance from the open, recent volatility and time left. Lower Brier is better; "P(model better)" is a paired test on the same intervals.</div></div>` : ""}
     <h3 style="color:var(--txt);text-transform:none;font-size:14px;margin-top:6px">${lab(btSel)}: ${esc(DESC[btSel] || "")}</h3>
     <div class="stats">${stat("UP calls", F.pct(s.up.acc), `n=${s.up.n} (${F.pct(s.shareUp, 0)} of calls)`)}${stat("DOWN calls", F.pct(s.down.acc), `n=${s.down.n}`)}${stat("Min. detectable edge", "±" + F.pct(s.a.mde), "at this sample size")}</div>
     <div class="g3"><div class="card"><h3>Calibration (walk-forward)</h3>${calSVG(s.cal)}</div><div class="card"><h3>By regime</h3>${accRows(s.byReg, "Regime")}</div><div class="card"><h3>By volatility</h3>${accRows(s.byVol, "Volatility")}</div>
@@ -1026,7 +1266,7 @@ async function history(days) {
   Status.hist = r.error ? {state: "failed", err: r.error} : {state: "done"};
   return r;
 }
-window.__btc = {Preds, Status, M, S, get Model() { return Model; }, get prelim() { return prelim; }}; // for inspection from the browser console
+window.__btc = {Preds, Status, M, S, Cloud, livePred, get Model() { return Model; }, get prelim() { return prelim; }}; // for inspection from the browser console
 (async () => {
   renderNav(); setTab(tab);
   await Store.open();
@@ -1034,6 +1274,7 @@ window.__btc = {Preds, Status, M, S, get Model() { return Model; }, get prelim()
   await Hist.load();
   (await Store.all("preds")).forEach(p => Preds.set(p.start, p));
   Model = await Store.kvGet("model", null);
+  await Cloud.init();
   startFeeds(); pollExtras(); setInterval(pollExtras, 30000);
   let lastSec = 0;
   setInterval(() => { const cut = Math.floor(now()) - 1, add = M.sec1.filter(b => b.t > lastSec && b.t < cut).map(b => ({t: b.t, p: b.c})); if (add.length) { lastSec = add[add.length - 1].t; Store.putMany("secs", add).catch(() => {}); } }, 10000);
