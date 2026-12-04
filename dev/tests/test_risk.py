@@ -16,6 +16,7 @@ async def main():
         pg.on("pageerror", lambda e: errs.append(str(e)))
         await pg.route("**/*", lambda r: r.abort() if r.request.url.startswith("http") else r.fallback())
         await pg.goto(APP + "#Paper"); await pg.wait_for_timeout(1500); await pg.evaluate("() => { " + SETUP + " }")
+        m = await pg.evaluate("(() => { const PT = __btc.PT; PT.load({cfg: {ddStop: 0.25, dayLoss: 0.05, minEdge: 0.03}}); return [PT.cfg.ddStop, PT.cfg.dayLoss]; })()"); print("old save migrated:", m); assert m == [0, 0]
         await pg.evaluate("(() => { const PT = __btc.PT; PT.cfg.gap = 0; PT.cfg.perRound = 20; PT.volRef = 1; __btc.BL.rounds = 0; })()")
         # 1. heavy favorite: Over pays 1.12x (risk $8.33 to win $1); the bot is 93% sure but the market says 85% -> skipped, no trade
         a = await pg.evaluate("__fx(0.93, 0.85, 1.12, 6.0)"); print("favorite:", a["why"]); assert "skip" in a["why"] and "1.12x" in a["why"] and not a.get("placed")
@@ -35,7 +36,11 @@ async def main():
         print("round total:", r, a["why"]); assert r <= 0.03 * 1000 + 1e-6 and "round risk limit" in a["why"]
         # 5. volatility scaling: BTC moving 4x faster than its average -> quarter size
         a = await pg.evaluate("__fx(0.90, 0.50, 2.4, 1.6, {rtOff: 600, sig: 4})"); print("high vol:", a["why"]); assert a["placed"]["volMult"] == 0.25 and "volatility size" in a["why"]
-        # 6. daily loss limit and drawdown stop pause trading
+        # 6. stops are off by default (runs indefinitely); when turned on, the daily loss limit and drawdown stop pause trading
+        d = await pg.evaluate("({d: __btc.PT.cfg.dayLoss, s: __btc.PT.cfg.ddStop})"); assert d == {"d": 0, "s": 0}, d
+        await pg.evaluate("(() => { const PT = __btc.PT; PT.day = {d: PT.dayKey(Date.now()/1000), eq0: PT.equity() / 0.9}; PT.peak = PT.equity() / 0.7; })()")
+        a = await pg.evaluate("__fx(0.60, 0.50, 1.90, 1.90, {rtOff: 1200})"); print("stops off:", a["why"]); assert a.get("placed") and a["placed"]["ddMult"] < 1
+        await pg.evaluate("(() => { const PT = __btc.PT; PT.peak = 1000; Object.assign(PT.cfg, {dayLoss: 0.05, ddStop: 0.25}); })()")
         await pg.evaluate("(() => { const PT = __btc.PT; PT.day = {d: PT.dayKey(Date.now()/1000), eq0: PT.equity() / 0.9}; })()")
         a = await pg.evaluate("__fx(0.60, 0.50, 1.90, 1.90, {rtOff: 900})"); print("day stop:", a["why"]); assert "daily loss limit" in a["why"] and not a.get("placed")
         await pg.evaluate("(() => { const PT = __btc.PT; PT.day = null; PT.peak = PT.equity() / 0.7; })()")
