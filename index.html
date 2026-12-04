@@ -1,0 +1,1051 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BTC 5-Minute Direction Lab</title>
+<style>
+:root{--bg:#0b0e14;--panel:#121722;--panel2:#171d2a;--line:#222a39;--txt:#d8dee9;--muted:#8a94a6;--up:#16c784;--down:#ea3943;--accent:#5aa9ff;--gold:#f0b90b;--mono:"SF Mono",ui-monospace,Menlo,monospace;color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;background:var(--bg);color:var(--txt);font:13px/1.45 -apple-system,"SF Pro Text",Inter,system-ui,sans-serif}
+b,td,.price,.mono{font-variant-numeric:tabular-nums}
+h2{font-size:18px;margin:4px 0 12px}
+h3{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 10px;font-weight:600;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+h4{font-size:11px;color:var(--muted);text-transform:uppercase;margin:12px 0 6px}
+.up{color:var(--up)!important}.down{color:var(--down)!important}.muted{color:var(--muted)}.small{font-size:11px}
+.up-bg{background:rgba(22,199,132,.16);color:var(--up)}.down-bg{background:rgba(234,57,67,.16);color:var(--down)}
+.app{max-width:1680px;margin:0 auto;padding:0 14px 40px}
+header{display:flex;align-items:center;gap:18px;padding:10px 0;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5;flex-wrap:wrap}
+nav{display:flex;gap:4px;flex:1}
+button,.btn{background:var(--panel2);color:var(--txt);border:1px solid var(--line);padding:6px 12px;border-radius:6px;cursor:pointer;font:inherit;text-decoration:none;display:inline-block}
+nav button,.tf button{background:transparent;border-color:transparent;color:var(--muted)}
+nav button.on,.tf button.on{color:var(--txt);background:var(--panel2);border-color:var(--line)}
+button.primary{background:var(--accent);color:#06101f;border-color:var(--accent);font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+.page{padding-top:12px;display:none;flex-direction:column;gap:12px}.page.on{display:flex}
+.gmain{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:12px}
+.side{display:flex;flex-direction:column;gap:12px}
+.g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media(max-width:1200px){.gmain{grid-template-columns:1fr}.g3{grid-template-columns:1fr 1fr}}
+@media(max-width:800px){.g3,.g2{grid-template-columns:1fr}}
+.tbar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
+.price{font-size:30px;font-weight:700;font-family:var(--mono)}
+.srcs{display:flex;gap:14px;font-size:11px;color:var(--muted);flex-wrap:wrap}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;background:#444c5c}.dot.ok{background:var(--up);box-shadow:0 0 6px var(--up)}.dot.bad{background:var(--down)}
+.warnbar{background:rgba(234,57,67,.12);border:1px solid rgba(234,57,67,.4);color:#ffb3b8;padding:8px 12px;border-radius:8px;font-size:12px}
+.infobar{background:rgba(90,169,255,.1);border:1px solid rgba(90,169,255,.35);color:#b9dcff;padding:6px 12px;border-radius:8px;font-size:12px}
+.note{color:var(--muted);font-size:11px;margin-top:8px}.empty{color:var(--muted);padding:12px 0}
+.tf{display:flex;gap:2px;margin-bottom:6px;align-items:center;flex-wrap:wrap}.tf button{padding:3px 9px;font-size:12px}
+#chart{width:100%;cursor:crosshair;user-select:none}
+.cd{text-align:center}.cdt{font-size:40px;font-weight:700;font-family:var(--mono)}
+.bar{height:4px;background:var(--line);border-radius:2px;overflow:hidden}.bar>div{height:100%;background:var(--gold)}
+.big{font-size:46px;font-weight:800;text-align:center;padding:8px 0;border-radius:10px;margin-bottom:10px}
+.big.up{background:rgba(22,199,132,.08)}.big.down{background:rgba(234,57,67,.08)}
+.mid{font-size:26px;font-weight:800}
+.tag{font-size:10px;padding:2px 6px;border-radius:4px;letter-spacing:.05em}.tag.locked{background:var(--gold);color:#1a1300}.tag.prelim{background:var(--panel2);color:var(--muted);border:1px solid var(--line)}
+.kv{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px}
+.kv label,.stat label{display:block;color:var(--muted);font-size:10.5px;text-transform:uppercase;letter-spacing:.04em}
+.kv b{font-size:14px;font-family:var(--mono);font-weight:600}
+ul.ex{margin:10px 0 0;padding-left:16px;color:#b8c1d1;font-size:12px}ul.ex li{margin-bottom:4px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.pill{padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th{text-align:left;color:var(--muted);font-weight:500;font-size:10.5px;text-transform:uppercase;padding:4px 6px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel)}
+td{padding:4px 6px;border-bottom:1px solid #1a2030;font-family:var(--mono);font-size:11.5px}td:first-child{font-family:inherit}
+tr.click{cursor:pointer}tr.click:hover td{background:var(--panel2)}tr.sel td{background:rgba(90,169,255,.1)}
+.scroll{max-height:290px;overflow:auto}.tall{max-height:520px}
+.ind{display:grid;grid-template-columns:1fr 1fr;gap:4px 14px}.ind div{display:flex;justify-content:space-between;border-bottom:1px dashed #1c2330;padding:2px 0}
+.ind b{font-family:var(--mono);font-weight:500}
+.ob{font-family:var(--mono);font-size:11.5px}.obr{position:relative;display:flex;justify-content:space-between;padding:1px 6px}.obr i{position:absolute;right:0;top:0;bottom:0;opacity:.18}.obr span{position:relative}
+.obm{text-align:center;padding:4px;font-weight:700;border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin:2px 0}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}.stat b{display:block;font-size:22px;font-family:var(--mono);margin:2px 0}.stat small{color:var(--muted);font-size:11px}
+.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px 14px;margin-bottom:12px}
+.form label{display:flex;flex-direction:column;gap:4px;color:var(--muted);font-size:11.5px}.form label.chk{flex-direction:row;align-items:center;color:var(--txt)}
+input,select{background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font:inherit}
+.prog{position:relative;flex:1;min-width:200px;height:22px;background:var(--bg);border:1px solid var(--line);border-radius:6px;overflow:hidden}.prog div{height:100%;background:rgba(90,169,255,.35)}.prog span{position:absolute;left:8px;top:2px;font-size:11px}
+.trail{display:flex;gap:2px;margin-top:8px;height:8px}.trail i{flex:1;border-radius:1px}
+svg text{font-family:var(--mono)}
+</style>
+</head>
+<body>
+<div class="app">
+<header>
+  <div><b>₿ 5-Minute Direction Lab</b> <span class="muted small">research tool · no trading</span></div>
+  <nav id="nav"></nav>
+  <div id="clock" class="small muted"></div>
+</header>
+
+<section class="page on" id="p-Live">
+  <div class="tbar"><div class="row"><span class="muted">BTC/USD · Coinbase</span><span class="price" id="px">—</span><span class="small muted" id="pxsub"></span></div><div class="srcs" id="srcs"></div></div>
+  <div id="warn"></div>
+  <div class="gmain">
+    <div class="card"><div class="tf" id="tfs"></div><canvas id="chart"></canvas></div>
+    <div class="side"><div class="card" id="cd"></div><div class="card" id="cur"></div></div>
+  </div>
+  <div class="g3"><div class="card" id="pred"></div><div class="card" id="perf"></div><div class="card" id="recent"></div></div>
+  <div class="g3"><div class="card" id="strats"></div><div class="card" id="inds"></div><div class="card" id="book"></div></div>
+  <div class="g2"><div class="card" id="flow"></div><div class="card" id="extra"></div></div>
+</section>
+
+<section class="page" id="p-Analytics"></section>
+
+<section class="page" id="p-Backtest">
+  <h2>Backtesting (walk-forward, out-of-sample)</h2>
+  <div class="card">
+    <div class="form">
+      <label>Test from (UTC)<input type="date" id="bt-start"></label>
+      <label>Test to (UTC, inclusive)<input type="date" id="bt-end"></label>
+      <label>Warm-up days before start<input type="number" id="bt-warm" value="10" min="7" max="60"></label>
+      <label>Rolling training window (days)<input type="number" id="bt-win" value="30" min="7" max="120"></label>
+      <label class="chk"><input type="checkbox" id="bt-strict"> Strict: ignore the final minute before the boundary</label>
+    </div>
+    <div class="row"><button class="primary" id="bt-run">Run backtest</button><div class="prog" id="bt-prog" style="display:none"><div></div><span></span></div></div>
+    <div class="note">Missing 1-minute history downloads automatically. Every interval is predicted by models trained only on earlier days. The result is UP if the Coinbase price at exactly the end of the 5 minutes is at or above the price at exactly the start (last trade at or before each boundary).</div>
+  </div>
+  <div id="bt-out"></div>
+</section>
+
+<section class="page" id="p-Settings"></section>
+</div>
+
+<script>
+{
+// ======================================================================
+// utilities
+// ======================================================================
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fin = v => v != null && isFinite(v);
+const F = {
+  usd: (v, d = 2) => fin(v) ? "$" + Number(v).toLocaleString("en-US", {minimumFractionDigits: d, maximumFractionDigits: d}) : "—",
+  n: (v, d = 2) => fin(v) ? Number(v).toFixed(d) : "—",
+  pct: (v, d = 1) => fin(v) ? (v * 100).toFixed(d) + "%" : "—",
+  sg: (v, d = 2) => fin(v) ? (v >= 0 ? "+" : "") + Number(v).toFixed(d) : "—",
+  time: t => fin(t) ? new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}) : "—",
+  hm: t => fin(t) ? new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) : "—",
+  dt: t => fin(t) ? new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "—",
+  day: t => fin(t) ? new Date(t * 1000).toLocaleDateString([], {month: "short", day: "numeric"}) : "—",
+  p: v => !fin(v) ? "—" : v < 1e-4 ? "<0.0001" : v.toFixed(4),
+};
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[s.length >> 1] : NaN; };
+function parseTs(s) { // ISO with up to 9 fractional digits -> unix seconds (float)
+  const m = /^(.*T\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:?\d\d)?$/.exec(s);
+  if (!m) return Date.parse(s) / 1000;
+  const base = Date.parse(m[1] + (m[3] || "Z")) / 1000;
+  return base + (m[2] ? Number("0." + m[2]) : 0);
+}
+const LABEL = {random: "Random", always_up: "Always UP", momentum: "Momentum (5m)", momentum_15m: "Momentum (15m)", mean_reversion: "Mean reversion",
+  breakout: "Breakout", technical: "Technical vote", order_flow: "Order flow", regime_adaptive: "Regime adaptive", ml_logreg: "ML logistic", ensemble: "Ensemble"};
+const DESC = {random: "Coin flip (baseline).", always_up: "Always UP: measures drift and the tie rule.", momentum: "Continue the last 5 minutes' direction.",
+  momentum_15m: "Continue the last 15 minutes' direction.", mean_reversion: "Fade stretches from the 20-minute Bollinger mean.",
+  breakout: "Follow breaks of the prior hour's range; fade failed breaks.", technical: "Vote of RSI, MACD, EMA cross, VWAP stretch, Stoch RSI.",
+  order_flow: "Taker buy/sell imbalance plus order-book imbalance (live data only).", regime_adaptive: "Momentum in trends, mean reversion in ranges, breakout on breaks.",
+  ml_logreg: "Regularised logistic regression on ~50 features, retrained daily.", ensemble: "Strategies weighted only by statistically significant out-of-sample accuracy."};
+const lab = k => LABEL[k] || k;
+
+// ======================================================================
+// statistics
+// ======================================================================
+const Phi = z => { const t = 1 / (1 + 0.2316419 * Math.abs(z)); const d = 0.3989423 * Math.exp(-z * z / 2);
+  const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274)))); return z > 0 ? 1 - p : p; };
+function wilson(k, n, z = 1.96) { if (!n) return [NaN, NaN]; const p = k / n, d = 1 + z * z / n, c = (p + z * z / (2 * n)) / d,
+  h = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d; return [Math.max(0, c - h), Math.min(1, c + h)]; }
+function pGreater(k, n) { if (!n) return NaN; const z = (k - 0.5 - n / 2) / Math.sqrt(n / 4); return 1 - Phi(z); } // one-sided, normal approx w/ continuity
+function acc(arr) { const v = arr.filter(x => x === 0 || x === 1); const n = v.length, k = v.reduce((a, b) => a + b, 0); const [lo, hi] = wilson(k, n);
+  return {n, hits: k, acc: n ? k / n : NaN, lo, hi, p: pGreater(k, n), mde: n ? 1.4 / Math.sqrt(n) : NaN}; }
+function holm(ps) { const it = Object.entries(ps).filter(([, p]) => fin(p)).sort((a, b) => a[1] - b[1]); const m = it.length, out = {}; let run = 0;
+  it.forEach(([k, p], i) => { run = Math.max(run, Math.min(1, (m - i) * p)); out[k] = run; }); return out; }
+function betaPost(k, n, prior = 200) { const a = prior / 2 + k, b = prior / 2 + n - k, m = a / (a + b), sd = Math.sqrt(a * b / ((a + b) ** 2 * (a + b + 1)));
+  return {mean: m, pBetter: Phi((m - 0.5) / sd)}; }
+function streaks(c) { let cur = 0, bw = 0, bl = 0; for (const x of c) { if (x === 1) { cur = cur > 0 ? cur + 1 : 1; bw = Math.max(bw, cur); } else if (x === 0) { cur = cur < 0 ? cur - 1 : -1; bl = Math.max(bl, -cur); } } return {cur, bw, bl}; }
+function calTable(prob, corr) { const E = [0.5, 0.52, 0.54, 0.56, 0.58, 0.6, 0.65, 1.01]; const out = [];
+  for (let i = 0; i < E.length - 1; i++) { const idx = prob.map((p, j) => p >= E[i] && p < E[i + 1] ? j : -1).filter(j => j >= 0);
+    const k = idx.reduce((a, j) => a + corr[j], 0), n = idx.length, [lo, hi] = wilson(k, n);
+    out.push({b: `${(E[i] * 100).toFixed(0)}–${(Math.min(1, E[i + 1]) * 100).toFixed(0)}%`, n, conf: n ? idx.reduce((a, j) => a + prob[j], 0) / n : NaN, acc: n ? k / n : NaN, lo, hi}); }
+  return out; }
+
+// ======================================================================
+// storage (IndexedDB, with in-memory fallback)
+// ======================================================================
+const Store = {
+  db: null, mem: {candles: new Map(), preds: new Map(), kv: new Map(), secs: new Map()}, ok: false, err: null,
+  async open() {
+    try {
+      this.db = await new Promise((res, rej) => { const r = indexedDB.open("btc5m", 2);
+        r.onupgradeneeded = () => { const d = r.result, have = [...d.objectStoreNames];
+          if (!have.includes("candles")) d.createObjectStore("candles", {keyPath: "t"}); if (!have.includes("preds")) d.createObjectStore("preds", {keyPath: "start"});
+          if (!have.includes("kv")) d.createObjectStore("kv"); if (!have.includes("secs")) d.createObjectStore("secs", {keyPath: "t"}); };
+        r.onblocked = () => { $("warn").innerHTML = '<div class="warnbar">⚠ Another tab still has the older version of this app open. Close that tab and this page will start automatically.</div>'; };
+        r.onsuccess = () => { r.result.onversionchange = () => r.result.close(); res(r.result); }; r.onerror = () => rej(r.error); });
+      this.ok = true;
+    } catch (e) { this.err = String(e); this.ok = false; }
+  },
+  tx(store, mode, fn) { return new Promise((res, rej) => { const t = this.db.transaction(store, mode); const s = t.objectStore(store); const out = fn(s);
+    t.oncomplete = () => res(out && out.result !== undefined ? out.result : undefined); t.onerror = () => rej(t.error); }); },
+  async putMany(store, rows) { if (!rows.length) return; if (!this.ok) { const key = store === "preds" ? "start" : "t"; rows.forEach(r => this.mem[store].set(r[key], r)); return; }
+    await this.tx(store, "readwrite", s => { rows.forEach(r => s.put(r)); }); },
+  async all(store) { if (!this.ok) return [...this.mem[store].values()]; return this.tx(store, "readonly", s => s.getAll()); },
+  async range(store, lo, hi) { if (!this.ok) return [...this.mem[store].values()].filter(r => r.t >= lo && r.t <= hi); return this.tx(store, "readonly", s => s.getAll(IDBKeyRange.bound(lo, hi))); },
+  async prune(store, below) { if (!this.ok) { for (const k of this.mem[store].keys()) if (k < below) this.mem[store].delete(k); return; } await this.tx(store, "readwrite", s => { s.delete(IDBKeyRange.upperBound(below, true)); }); },
+  async kvGet(k, d) { if (!this.ok) return this.mem.kv.has(k) ? this.mem.kv.get(k) : d; const v = await this.tx("kv", "readonly", s => s.get(k)); return v === undefined ? d : v; },
+  async kvSet(k, v) { if (!this.ok) { this.mem.kv.set(k, v); return; } await this.tx("kv", "readwrite", s => s.put(v, k)); },
+};
+
+// ======================================================================
+// settings
+// ======================================================================
+const S = {lockOffset: 5, prelimEvery: 5, official: "ensemble", strict: false, historyDays: 30, staleAfter: 10, delay: 0};
+// Interval n is labelled by its 5-minute mark t, but prices are read at t + delay (seconds; negative = earlier).
+const anc = t => t + S.delay;
+const aMin = (t, d = S.delay) => Math.floor((t + d) / 60) * 60;       // minute boundary at or before the anchor (for 1-minute candles)
+const nextStart = t => Math.ceil((t - S.delay + 1e-6) / 300) * 300;  // nominal mark of the next interval
+const curStart = t => Math.floor((t - S.delay) / 300) * 300;
+
+// ======================================================================
+// live market state
+// ======================================================================
+const M = {
+  src: {}, trades: [], cbTrades: [], large: [], books: {coinbase: {b: new Map(), a: new Map(), t: 0}, kraken: {b: new Map(), a: new Map(), t: 0}},
+  cur1m: null, sec1: [], clockOffsets: [], deriv: null, kalshi: null,
+};
+function srcState(n) { return M.src[n] || (M.src[n] = {connected: false, last: 0, err: null, reconnects: 0, price: null, bid: null, ask: null, msgs: 0}); }
+function now() { return Date.now() / 1000 - clockOffset(); }
+function clockOffset() { // local clock minus exchange clock (median, includes ~network latency)
+  if (M.clockOffsets.length < 20) return 0; const m = median(M.clockOffsets); return Math.abs(m) > 0.25 ? m : 0; }
+function fresh(n) { const s = M.src[n]; return !!(s && s.connected && Date.now() / 1000 - s.last <= S.staleAfter); }
+function onTicker(n, bid, ask, last) { const s = srcState(n); if (fin(+bid)) s.bid = +bid; if (fin(+ask)) s.ask = +ask; if (fin(+last) && s.price == null) s.price = +last; s.last = Date.now() / 1000; }
+function onTrade(n, t, p, q, side) {
+  const s = srcState(n); s.price = p; s.last = Date.now() / 1000;
+  if (!side && s.bid && s.ask) side = p >= s.ask ? "buy" : p <= s.bid ? "sell" : null;
+  const tr = {t, p, q, side, n}; M.trades.push(tr); if (M.trades.length > 6000) M.trades.splice(0, 1000);
+  if (q >= 1) { M.large.push(tr); if (M.large.length > 50) M.large.shift(); }
+  if (n === "coinbase") {
+    M.clockOffsets.push(Date.now() / 1000 - t); if (M.clockOffsets.length > 300) M.clockOffsets.shift();
+    M.cbTrades.push(tr); const cut = t - 1800; while (M.cbTrades.length && M.cbTrades[0].t < cut) M.cbTrades.shift();
+    barTrade(tr);
+  }
+}
+function barTrade(tr) {
+  const m = Math.floor(tr.t / 60) * 60;
+  if (M.cur1m && m > M.cur1m.t) closeMinute(M.cur1m);
+  if (!M.cur1m || m > M.cur1m.t) M.cur1m = {t: m, o: tr.p, h: tr.p, l: tr.p, c: tr.p, v: 0, bv: 0, sv: 0, lb: 0, ls: 0, live: 1};
+  if (m < M.cur1m.t) return; // late trade from a closed minute: ignore for bars
+  const c = M.cur1m; c.h = Math.max(c.h, tr.p); c.l = Math.min(c.l, tr.p); c.c = tr.p; c.v += tr.q;
+  if (tr.side === "buy") { c.bv += tr.q; if (tr.q >= 1) c.lb += tr.q; } else if (tr.side === "sell") { c.sv += tr.q; if (tr.q >= 1) c.ls += tr.q; }
+  const sec = Math.floor(tr.t); let b = M.sec1[M.sec1.length - 1];
+  if (!b || b.t < sec) { b = {t: sec, o: tr.p, h: tr.p, l: tr.p, c: tr.p, v: 0}; M.sec1.push(b); if (M.sec1.length > 10800) M.sec1.splice(0, 600); }
+  if (b.t === sec) { b.h = Math.max(b.h, tr.p); b.l = Math.min(b.l, tr.p); b.c = tr.p; b.v += tr.q; }
+}
+function closeMinute(c) { Hist.put(c, true); }
+// last Coinbase trade at or before an exact timestamp (exchange time)
+function priceAt(ts) { for (let i = M.cbTrades.length - 1; i >= 0; i--) { const tr = M.cbTrades[i]; if (tr.t <= ts) return (ts - tr.t < 120 && M.cbTrades[0].t <= ts) ? tr : null; } return null; }
+function composite() { const v = []; for (const n of ["coinbase", "kraken", "binance_us"]) if (fresh(n)) { const s = M.src[n]; const m = s.bid && s.ask && s.ask > s.bid ? (s.bid + s.ask) / 2 : s.price; if (m) v.push(m); } return v.length ? median(v) : null; }
+function flow(sec) { const t0 = Date.now() / 1000 - clockOffset() - sec; let b = 0, s = 0; for (let i = M.cbTrades.length - 1; i >= 0 && M.cbTrades[i].t >= t0; i--) { const tr = M.cbTrades[i]; if (tr.side === "buy") b += tr.q; else if (tr.side === "sell") s += tr.q; } return {b, s, imb: b + s > 0 ? (b - s) / (b + s) : null}; }
+function bookSide(n) { const bk = M.books[n]; if (!bk || !bk.b.size || Date.now() / 1000 - bk.t > S.staleAfter) return null;
+  const bids = [...bk.b.entries()].sort((x, y) => y[0] - x[0]), asks = [...bk.a.entries()].sort((x, y) => x[0] - y[0]); return {n, bids, asks}; }
+function bookStats() { for (const n of ["coinbase", "kraken"]) { const s = bookSide(n); if (!s || !s.asks.length) continue; const bb = s.bids[0][0], ba = s.asks[0][0]; if (ba <= bb) continue;
+  const mid = (bb + ba) / 2, band = mid * 10 / 1e4; let b = 0, a = 0; for (const [p, q] of s.bids) { if (p < mid - band) break; b += q; } for (const [p, q] of s.asks) { if (p > mid + band) break; a += q; }
+  let b10 = 0, a10 = 0; s.bids.slice(0, 10).forEach(x => b10 += x[1]); s.asks.slice(0, 10).forEach(x => a10 += x[1]);
+  return {n, mid, spread: (ba - bb) / mid * 1e4, imb10: b + a ? (b - a) / (b + a) : 0, top10: b10 + a10 ? (b10 - a10) / (b10 + a10) : 0, side: s}; } return null; }
+
+// ======================================================================
+// WebSocket feeds with reconnect + staleness watchdog
+// ======================================================================
+function feed(name, url, onopen, onmsg) {
+  let backoff = 1000;
+  const connect = () => {
+    const s = srcState(name); let ws; let lastMsg = Date.now();
+    try { ws = new WebSocket(url); } catch (e) { s.err = String(e); setTimeout(connect, backoff); return; }
+    const wd = setInterval(() => { if (Date.now() - lastMsg > 30000) { s.err = "no messages for 30s"; try { ws.close(); } catch (e) {} } }, 5000);
+    ws.onopen = () => { s.connected = true; s.err = null; onopen(ws); setTimeout(() => backoff = 1000, 60000); };
+    ws.onmessage = e => { lastMsg = Date.now(); s.msgs++; try { onmsg(JSON.parse(e.data)); } catch (err) { s.err = "parse: " + err; } };
+    ws.onerror = () => { s.err = s.err || "connection error"; };
+    ws.onclose = () => { clearInterval(wd); s.connected = false; s.reconnects++; setTimeout(connect, backoff + Math.random() * 1000); backoff = Math.min(backoff * 2, 60000); };
+  };
+  connect();
+}
+function startFeeds() {
+  feed("coinbase", "wss://ws-feed.exchange.coinbase.com",
+    ws => ws.send(JSON.stringify({type: "subscribe", product_ids: ["BTC-USD"], channels: ["ticker", "matches", "heartbeat"]})),
+    m => { if (m.type === "ticker") onTicker("coinbase", m.best_bid, m.best_ask, m.price);
+      else if (m.type === "match" || m.type === "last_match") onTrade("coinbase", parseTs(m.time), +m.price, +m.size, m.side === "buy" ? "sell" : "buy"); // side = maker side
+      else if (m.type === "heartbeat") srcState("coinbase").last = Date.now() / 1000;
+      else if (m.type === "error") srcState("coinbase").err = m.message + " " + (m.reason || ""); });
+  feed("coinbase_book", "wss://advanced-trade-ws.coinbase.com",
+    ws => ["heartbeats", "level2"].forEach(ch => ws.send(JSON.stringify({type: "subscribe", channel: ch, product_ids: ["BTC-USD"]}))),
+    m => { const s = srcState("coinbase_book"); s.last = Date.now() / 1000;
+      if (m.channel === "l2_data") { const bk = M.books.coinbase; for (const ev of m.events || []) { if (ev.type === "snapshot") { bk.b.clear(); bk.a.clear(); }
+        for (const u of ev.updates || []) { const d = u.side === "bid" ? bk.b : bk.a, p = +u.price_level, q = +u.new_quantity; if (q > 0) d.set(p, q); else d.delete(p); } } bk.t = Date.now() / 1000; } });
+  feed("kraken", "wss://ws.kraken.com/v2",
+    ws => { ws.send(JSON.stringify({method: "subscribe", params: {channel: "ticker", symbol: ["BTC/USD"]}}));
+      ws.send(JSON.stringify({method: "subscribe", params: {channel: "trade", symbol: ["BTC/USD"]}}));
+      ws.send(JSON.stringify({method: "subscribe", params: {channel: "book", symbol: ["BTC/USD"], depth: 25}})); },
+    m => { const s = srcState("kraken"); s.last = Date.now() / 1000;
+      if (m.channel === "ticker") (m.data || []).forEach(d => onTicker("kraken", d.bid, d.ask, d.last));
+      else if (m.channel === "trade") (m.data || []).forEach(d => onTrade("kraken", parseTs(d.timestamp), +d.price, +d.qty, d.side === "buy" ? "buy" : "sell"));
+      else if (m.channel === "book") { const bk = M.books.kraken; for (const d of m.data || []) { if (m.type === "snapshot") { bk.b.clear(); bk.a.clear(); }
+        (d.bids || []).forEach(l => +l.qty > 0 ? bk.b.set(+l.price, +l.qty) : bk.b.delete(+l.price)); (d.asks || []).forEach(l => +l.qty > 0 ? bk.a.set(+l.price, +l.qty) : bk.a.delete(+l.price));
+        const trim = (mp, desc) => { if (mp.size <= 25) return; const ks = [...mp.keys()].sort((x, y) => desc ? y - x : x - y); ks.slice(25).forEach(k => mp.delete(k)); };
+        trim(bk.b, true); trim(bk.a, false); } bk.t = Date.now() / 1000; } });
+  feed("binance_us", "wss://stream.binance.us:9443/stream?streams=btcusd@trade/btcusd@bookTicker", () => {},
+    m => { const d = m.data || m; if (d.e === "trade") onTrade("binance_us", d.T / 1000, +d.p, +d.q, d.m ? "sell" : "buy"); else if (d.b && d.a) onTicker("binance_us", d.b, d.a); });
+}
+
+// ======================================================================
+// REST: history, derivatives, Kalshi (each optional; CORS permitting)
+// ======================================================================
+async function getJSON(url, tries = 3) {
+  let delay = 800, last;
+  for (let i = 0; i < tries; i++) {
+    try { const r = await fetch(url, {cache: "no-store"}); if (r.status === 429 || r.status >= 500) { last = "HTTP " + r.status; await sleep(Number(r.headers.get("Retry-After")) * 1000 || delay); delay *= 2; continue; }
+      if (!r.ok) throw new Error("HTTP " + r.status); return await r.json(); }
+    catch (e) { last = e.message || String(e); if (/HTTP 4/.test(last)) break; await sleep(delay); delay *= 2; }
+  }
+  throw new Error(last && /Failed to fetch|NetworkError|Load failed/.test(last) ? "blocked or unreachable (network or CORS)" : last);
+}
+const HIST_SOURCES = [
+  {name: "Coinbase Exchange", f: async (s, e) => { const iso = t => new Date(t * 1000).toISOString();
+    const d = await getJSON(`https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60&start=${iso(s)}&end=${iso(e - 60)}`);
+    return d.map(r => ({t: r[0], o: r[3], h: r[2], l: r[1], c: r[4], v: r[5]})); }},
+  {name: "Coinbase Advanced Trade", f: async (s, e) => { const d = await getJSON(`https://api.coinbase.com/api/v3/brokerage/market/products/BTC-USD/candles?start=${s}&end=${e}&granularity=ONE_MINUTE`);
+    return (d.candles || []).map(c => ({t: +c.start, o: +c.open, h: +c.high, l: +c.low, c: +c.close, v: +c.volume})); }},
+];
+let histSource = null;
+async function fetchCandles(s, e) {
+  const order = histSource ? [HIST_SOURCES.find(x => x.name === histSource), ...HIST_SOURCES.filter(x => x.name !== histSource)] : HIST_SOURCES;
+  let err;
+  for (const src of order) { try { const rows = (await src.f(s, e)).filter(r => r.t >= s && r.t < e); histSource = src.name; return rows; } catch (x) { err = `${src.name}: ${x.message}`; } }
+  throw new Error(err);
+}
+const Hist = {
+  map: new Map(), ready: false, status: {state: "idle"},
+  async load() { (await Store.all("candles")).forEach(c => this.map.set(c.t, c)); },
+  put(c, live) { const old = this.map.get(c.t); if (old && old.live && !live) return; const row = {...c}; if (live) row.live = 1; this.map.set(c.t, row); Store.putMany("candles", [row]).catch(() => {}); },
+  async ensure(days, progress) {
+    const end = Math.floor(now() / 60) * 60, start = end - days * 86400, chunks = [];
+    for (let t = end; t > start; t -= 300 * 60) { const s = Math.max(start, t - 300 * 60); let miss = 0; for (let m = s; m < t; m += 60) if (!this.map.has(m)) miss++; if (miss > 2) chunks.push([s, t]); }
+    let bad = 0, lastErr = null;
+    for (let i = 0; i < chunks.length; i++) {
+      try { const rows = await fetchCandles(chunks[i][0], chunks[i][1]); const add = rows.filter(r => !(this.map.get(r.t) || {}).live); add.forEach(r => this.map.set(r.t, r)); await Store.putMany("candles", add); bad = 0; }
+      catch (e) { bad++; lastErr = e.message; if (bad >= 3) break; }
+      progress && progress((i + 1) / chunks.length, `downloading history ${i + 1}/${chunks.length}`);
+      await sleep(130);
+    }
+    return {chunks: chunks.length, error: bad >= 3 ? lastErr : null};
+  },
+  range(s, e) { const rows = []; for (let t = s; t < e; t += 60) { const c = this.map.get(t); if (c) rows.push(c); } return rows; },
+};
+async function pollExtras() {
+  try { const d = await getJSON("https://futures.kraken.com/derivatives/api/v3/tickers/PF_XBTUSD", 1); const t = d.ticker || (d.tickers || [])[0];
+    M.deriv = {fr: t.fundingRate, oi: t.openInterest, mark: t.markPrice, ts: now()}; srcState("kraken_futures").connected = true; srcState("kraken_futures").last = Date.now() / 1000; }
+  catch (e) { srcState("kraken_futures").err = e.message; }
+  for (const base of ["https://api.elections.kalshi.com/trade-api/v2", "https://external-api.kalshi.com/trade-api/v2"]) {
+    try { const d = await getJSON(`${base}/markets?series_ticker=KXBTC15M&limit=8`, 1); M.kalshi = {ts: now(), markets: (d.markets || []).map(m => ({ticker: m.ticker,
+      open: Date.parse(m.open_time) / 1000, close: Date.parse(m.close_time) / 1000, strike: m.floor_strike ?? (/\$?([\d,]+\.\d+)/.exec(m.yes_sub_title || "") || [])[1]?.replace(/,/g, ""),
+      ev: m.expiration_value, result: m.result, status: m.status}))}; srcState("kalshi").connected = true; srcState("kalshi").last = Date.now() / 1000; srcState("kalshi").err = null; break; }
+    catch (e) { srcState("kalshi").err = e.message; }
+  }
+}
+
+// ======================================================================
+// features (one definition for live and backtest)
+// ======================================================================
+function grid(rows) { // continuous minute grid; gaps <=3 min become flat zero-volume candles
+  if (!rows.length) return null;
+  rows = [...rows].sort((a, b) => a.t - b.t); const t0 = rows[0].t, n = (rows[rows.length - 1].t - t0) / 60 + 1;
+  const C = {t0, n, t: new Float64Array(n), o: new Float64Array(n).fill(NaN), h: new Float64Array(n).fill(NaN), l: new Float64Array(n).fill(NaN), c: new Float64Array(n).fill(NaN),
+    v: new Float64Array(n).fill(NaN), bv: new Float64Array(n).fill(NaN), sv: new Float64Array(n).fill(NaN)};
+  for (let i = 0; i < n; i++) C.t[i] = t0 + 60 * i;
+  for (const r of rows) { const i = (r.t - t0) / 60; C.o[i] = r.o; C.h[i] = r.h; C.l[i] = r.l; C.c[i] = r.c; C.v[i] = r.v; if (r.live) { C.bv[i] = r.bv; C.sv[i] = r.sv; } }
+  let gap = 0;
+  for (let i = 0; i < n; i++) { if (isNaN(C.c[i])) gap++; else { if (gap && gap <= 3 && i - gap - 1 >= 0) { const p = C.c[i - gap - 1]; for (let j = i - gap; j < i; j++) { C.o[j] = C.h[j] = C.l[j] = C.c[j] = p; C.v[j] = 0; } } gap = 0; } }
+  return C;
+}
+const NA = n => new Float64Array(n).fill(NaN);
+function ema(x, span) { const a = 2 / (span + 1), o = NA(x.length); let m = NaN, k = 0; for (let i = 0; i < x.length; i++) { const v = x[i]; if (!isNaN(v)) { m = isNaN(m) ? v : a * v + (1 - a) * m; k++; } o[i] = k >= span / 2 ? m : NaN; } return o; }
+function wilder(x, p) { const o = NA(x.length); let m = NaN, k = 0; for (let i = 0; i < x.length; i++) { const v = x[i]; if (!isNaN(v)) { m = isNaN(m) ? v : m + (v - m) / p; k++; } o[i] = k >= p ? m : NaN; } return o; }
+function diff(x, k = 1) { const o = NA(x.length); for (let i = k; i < x.length; i++) o[i] = x[i] - x[i - k]; return o; }
+function roll(x, w, minp, kind) { // kind: sum|mean|std
+  const n = x.length, o = NA(n); let s = 0, s2 = 0, c = 0;
+  for (let i = 0; i < n; i++) { const v = x[i]; if (!isNaN(v)) { s += v; s2 += v * v; c++; } if (i >= w) { const u = x[i - w]; if (!isNaN(u)) { s -= u; s2 -= u * u; c--; } }
+    if (c >= minp) o[i] = kind === "sum" ? s : kind === "mean" ? s / c : (c > 1 ? Math.sqrt(Math.max(0, (s2 - s * s / c) / (c - 1))) : NaN); }
+  return o; }
+function rollExt(x, w, minp, max) { const n = x.length, o = NA(n), dq = []; let c = 0;
+  for (let i = 0; i < n; i++) { if (!isNaN(x[i])) { while (dq.length && (max ? x[dq[dq.length - 1]] <= x[i] : x[dq[dq.length - 1]] >= x[i])) dq.pop(); dq.push(i); c++; }
+    if (i >= w && !isNaN(x[i - w])) c--; while (dq.length && dq[0] <= i - w) dq.shift(); if (c >= minp && dq.length) o[i] = x[dq[0]]; }
+  return o; }
+const shift = (x, k) => { const o = NA(x.length); for (let i = k; i < x.length; i++) o[i] = x[i - k]; return o; };
+const mapA = (n, f) => { const o = NA(n); for (let i = 0; i < n; i++) o[i] = f(i); return o; };
+function rsi(c, p) { const d = diff(c); const up = wilder(d.map(v => isNaN(v) ? NaN : Math.max(v, 0)), p), dn = wilder(d.map(v => isNaN(v) ? NaN : Math.max(-v, 0)), p); return mapA(c.length, i => 100 - 100 / (1 + up[i] / (dn[i] + 1e-12))); }
+
+const FEATS = ["r1","r3","r5","r15","r30","r60","r240","z5","z15","z60","rsi_1m","rsi_5m","rsi_15m","stochrsi_1m","macd_1m","macd_5m","ema9_21","ema_dev_50",
+  "bb_z_1m","bb_z_5m","bb_width","atr_bps","atr_ratio","rv15","rv_ratio","vwap_dev","vwap60_dev","er30","er60","hh_ll_6","streak_1m","brk_hi_60","brk_lo_60",
+  "failed_up","failed_dn","dist_hi_240","dist_lo_240","body_5m","uwick_5m","lwick_5m","vol_z5","vol_ratio","obv_div_30","tod_sin","tod_cos","flow_imb_5","flow_imb_15"];
+function features(C) {
+  const n = C.n, c = C.c, h = C.h, l = C.l, o = C.o, v = C.v.map(x => isNaN(x) ? 0 : x), lc = c.map(Math.log), f = {};
+  for (const k of [1, 3, 5, 15, 30, 60, 240]) f["r" + k] = mapA(n, i => i >= k ? (lc[i] - lc[i - k]) * 1e4 : NaN);
+  const r1 = f.r1, sig = roll(r1, 240, 60, "std");
+  for (const k of [5, 15, 60]) f["z" + k] = mapA(n, i => f["r" + k][i] / (sig[i] * Math.sqrt(k) + 1e-12));
+  f.rsi_1m = rsi(c, 14); f.rsi_5m = rsi(c, 70); f.rsi_15m = rsi(c, 210);
+  { const r = f.rsi_1m, lo = rollExt(r, 14, 14, false), hi = rollExt(r, 14, 14, true); f.stochrsi_1m = mapA(n, i => (r[i] - lo[i]) / (hi[i] - lo[i] + 1e-12)); }
+  for (const [nm, k] of [["macd_1m", 1], ["macd_5m", 5]]) { const e1 = ema(c, 12 * k), e2 = ema(c, 26 * k), m = mapA(n, i => e1[i] - e2[i]), s = ema(m, 9 * k); f[nm] = mapA(n, i => (m[i] - s[i]) / c[i] * 1e4); }
+  { const e9 = ema(c, 9), e21 = ema(c, 21), e50 = ema(c, 50); f.ema9_21 = mapA(n, i => (e9[i] - e21[i]) / c[i] * 1e4); f.ema_dev_50 = mapA(n, i => (c[i] - e50[i]) / c[i] * 1e4); }
+  for (const [nm, w] of [["bb_z_1m", 20], ["bb_z_5m", 100]]) { const m = roll(c, w, w, "mean"), s = roll(c, w, w, "std"); f[nm] = mapA(n, i => (c[i] - m[i]) / (s[i] + 1e-12)); }
+  { const m = roll(c, 20, 20, "mean"), s = roll(c, 20, 20, "std"); f.bb_width = mapA(n, i => 4 * s[i] / m[i] * 1e4); }
+  const tr = mapA(n, i => i ? Math.max(h[i] - l[i], Math.abs(h[i] - c[i - 1]), Math.abs(l[i] - c[i - 1])) : h[i] - l[i]);
+  const a14 = wilder(tr, 14), aL = wilder(tr, 840);
+  f.atr_bps = mapA(n, i => a14[i] / c[i] * 1e4); f.atr_ratio = mapA(n, i => a14[i] / (aL[i] + 1e-12));
+  f.rv15 = roll(r1, 15, 10, "std"); { const s = roll(r1, 1440, 240, "std"); f.rv_ratio = mapA(n, i => f.rv15[i] / (s[i] + 1e-12)); }
+  { const vw = NA(n); let day = -1, pv = 0, vv = 0; for (let i = 0; i < n; i++) { const d = Math.floor(C.t[i] / 86400); if (d !== day) { day = d; pv = 0; vv = 0; } if (!isNaN(c[i])) { pv += (h[i] + l[i] + c[i]) / 3 * v[i]; vv += v[i]; } vw[i] = vv > 0 ? pv / vv : NaN; }
+    f.vwap_dev = mapA(n, i => (c[i] - vw[i]) / (a14[i] + 1e-12));
+    const pvA = mapA(n, i => (h[i] + l[i] + c[i]) / 3 * v[i]), sp = roll(pvA, 60, 30, "sum"), sv = roll(v, 60, 30, "sum"); f.vwap60_dev = mapA(n, i => (c[i] - sp[i] / (sv[i] + 1e-12)) / (a14[i] + 1e-12)); }
+  { const ad = diff(c).map(Math.abs); for (const k of [30, 60]) { const p = roll(ad, k, k, "sum"); f["er" + k] = mapA(n, i => i >= k ? Math.abs(c[i] - c[i - k]) / (p[i] + 1e-12) : NaN); } }
+  const h5 = rollExt(h, 5, 5, true), l5 = rollExt(l, 5, 5, false), o5 = shift(o, 4);
+  f.hh_ll_6 = mapA(n, i => { if (i < 35) return NaN; let s = 0; for (let j = 0; j < 6; j++) { const k = i - 5 * j; s += (h5[k] > h5[k - 5]) - (l5[k] < l5[k - 5]); } return s; });
+  { const o2 = NA(n); let run = 0; for (let i = 0; i < n; i++) { const sg = Math.sign(c[i] - o[i]) || 0; run = !sg ? 0 : (Math.sign(run) === sg ? run + sg : sg); o2[i] = run; } f.streak_1m = o2; }
+  const phi = rollExt(shift(h, 5), 55, 40, true), plo = rollExt(shift(l, 5), 55, 40, false), rhi = rollExt(h, 15, 10, true), rlo = rollExt(l, 15, 10, false);
+  f.brk_hi_60 = mapA(n, i => (c[i] - phi[i]) / (a14[i] + 1e-12)); f.brk_lo_60 = mapA(n, i => (c[i] - plo[i]) / (a14[i] + 1e-12));
+  f.failed_up = mapA(n, i => isNaN(phi[i]) ? NaN : +(rhi[i] > phi[i] && c[i] < phi[i])); f.failed_dn = mapA(n, i => isNaN(plo[i]) ? NaN : +(rlo[i] < plo[i] && c[i] > plo[i]));
+  { const H = rollExt(h, 240, 120, true), L = rollExt(l, 240, 120, false); f.dist_hi_240 = mapA(n, i => (H[i] - c[i]) / (a14[i] + 1e-12)); f.dist_lo_240 = mapA(n, i => (c[i] - L[i]) / (a14[i] + 1e-12)); }
+  f.body_5m = mapA(n, i => (c[i] - o5[i]) / (h5[i] - l5[i] + 1e-12)); f.uwick_5m = mapA(n, i => (h5[i] - Math.max(c[i], o5[i])) / (h5[i] - l5[i] + 1e-12)); f.lwick_5m = mapA(n, i => (Math.min(c[i], o5[i]) - l5[i]) / (h5[i] - l5[i] + 1e-12));
+  { const v5 = roll(v, 5, 5, "sum"), m = roll(v5, 1440, 240, "mean"), s = roll(v5, 1440, 240, "std"); f.vol_z5 = mapA(n, i => (v5[i] - m[i]) / (s[i] + 1e-12));
+    const a = roll(v, 15, 10, "mean"), b = roll(v, 60, 40, "mean"); f.vol_ratio = mapA(n, i => Math.log((a[i] + 1e-9) / (b[i] + 1e-9)));
+    const obv = NA(n); let acc_ = 0; for (let i = 0; i < n; i++) { if (i && !isNaN(c[i]) && !isNaN(c[i - 1])) acc_ += Math.sign(c[i] - c[i - 1]) * v[i]; obv[i] = acc_; }
+    const d = diff(obv, 30), ds = roll(d, 1440, 240, "std"), rs = roll(f.r30, 1440, 240, "std"); f.obv_div_30 = mapA(n, i => d[i] / (ds[i] + 1e-12) - f.r30[i] / (rs[i] + 1e-12)); }
+  f.tod_sin = mapA(n, i => Math.sin(2 * Math.PI * ((C.t[i] + 60) % 86400) / 86400)); f.tod_cos = mapA(n, i => Math.cos(2 * Math.PI * ((C.t[i] + 60) % 86400) / 86400));
+  for (const k of [5, 15]) { const b = roll(C.bv, k, k, "sum"), s = roll(C.sv, k, k, "sum"); f["flow_imb_" + k] = mapA(n, i => (b[i] - s[i]) / (b[i] + s[i] + 1e-12)); }
+  for (const k of FEATS) f[k] = f[k].map(x => isFinite(x) ? x : NaN);
+  return f;
+}
+// one row per interval start t (multiple of 300 s): features from the minute ending at t (or t-60 in strict mode); label from exact boundary prices
+function rows(C, f, strict, withLabels = true, delay = S.delay) {
+  const out = [], lag = strict ? 1 : 0, tEnd = C.t0 + C.n * 60;
+  for (let t = Math.ceil((C.t0 + 180) / 300) * 300; t < tEnd + 300; t += 300) {
+    const am = aMin(t, delay), i = (am - 60 - lag * 60 - C.t0) / 60; if (i < 0 || i >= C.n) continue;
+    const r = {t, x: {}, price: C.c[i]}; for (const k of FEATS) r.x[k] = f[k][i];
+    if (withLabels) { const io = (am - 60 - C.t0) / 60, ic = io + 5; if (io >= 0 && ic < C.n) { const op = C.c[io], cp = C.c[ic]; if (fin(op) && fin(cp)) { r.open = op; r.close = cp; r.y = cp >= op ? 1 : 0; r.ret = Math.log(cp / op) * 1e4; } } }
+    out.push(r);
+  }
+  return out;
+}
+
+// ======================================================================
+// strategies
+// ======================================================================
+const th = Math.tanh, g = (r, k) => fin(r.x[k]) ? r.x[k] : NaN;
+function regime(r) { const er = g(r, "er60") || 0, z = g(r, "z60") || 0, vr = Math.max(g(r, "rv_ratio") || 1, g(r, "atr_ratio") || 1), vz = g(r, "vol_z5") || 0;
+  if (vr > 1.8) return "high_volatility"; if ((g(r, "brk_hi_60") > 0 || g(r, "brk_lo_60") < 0) && vz > 1) return "breakout";
+  if (er > 0.3 && z > 1.5) return "trending_up"; if (er > 0.3 && z < -1.5) return "trending_down"; return "ranging"; }
+function hashBit(t) { let x = t | 0; x ^= x << 13; x ^= x >>> 17; x ^= x << 5; return (x >>> 0) % 2; }
+const RULES = {
+  random: r => hashBit(r.t) ? 1e-6 : -1e-6,
+  always_up: () => 1e-6,
+  momentum: r => th(g(r, "z5") || 0),
+  momentum_15m: r => th(g(r, "z15") || 0),
+  mean_reversion: r => -th((g(r, "bb_z_1m") || 0) / 2),
+  breakout: r => { const u = g(r, "brk_hi_60"), d = g(r, "brk_lo_60"); if (u > 0) return th(u + 0.5); if (d < 0) return th(d - 0.5); if (g(r, "failed_up") > 0) return -0.5; if (g(r, "failed_dn") > 0) return 0.5; return 0; },
+  technical: r => { const v = []; const r5 = g(r, "rsi_5m"); v.push(r5 > 70 ? -1 : r5 < 30 ? 1 : 0); v.push(Math.sign(g(r, "macd_1m") || 0)); v.push(Math.sign(g(r, "ema9_21") || 0));
+    const vd = g(r, "vwap_dev") || 0; v.push(Math.abs(vd) > 2 ? -Math.sign(vd) : 0); const s = g(r, "stochrsi_1m"); v.push(s > 0.9 ? -1 : s < 0.1 ? 1 : 0); return v.reduce((a, b) => a + b, 0) / v.length; },
+  order_flow: r => { const fi = g(r, "flow_imb_5"), bi = r.book; if (!fin(fi) && !fin(bi)) return 0; return 0.7 * th(3 * (fi || 0)) + 0.3 * th(2 * (bi || 0)); },
+  regime_adaptive: r => { const re = regime(r); return re.startsWith("trending") ? RULES.momentum_15m(r) : re === "breakout" ? RULES.breakout(r) : re === "high_volatility" ? 0.5 * RULES.mean_reversion(r) : RULES.mean_reversion(r); },
+};
+function ruleScores(r) { const out = {}; const fb = (Math.sign(g(r, "r1") || 0) || 1) * 1e-6; for (const [k, fn] of Object.entries(RULES)) { let s = fn(r); if (!fin(s)) s = 0; out[k] = (s === 0 && k !== "random" && k !== "always_up") ? fb : s; } return out; }
+
+// ======================================================================
+// ML: logistic regression, walk-forward, calibration, ensemble
+// ======================================================================
+function fitLogit(R, cols, l2 = 0.004, epochs = 250) {
+  const n = R.length, d = cols.length, mu = new Float64Array(d), sd = new Float64Array(d);
+  for (let j = 0; j < d; j++) { let s = 0, s2 = 0, c = 0; for (const r of R) { const v = r.x[cols[j]]; if (fin(v)) { s += v; s2 += v * v; c++; } } mu[j] = c ? s / c : 0; sd[j] = c > 1 ? Math.sqrt(Math.max(1e-12, s2 / c - mu[j] ** 2)) : 1; }
+  const Z = R.map(r => { const z = new Float64Array(d); for (let j = 0; j < d; j++) { const v = r.x[cols[j]]; z[j] = fin(v) ? Math.max(-5, Math.min(5, (v - mu[j]) / sd[j])) : 0; } return z; });
+  const w = new Float64Array(d), m = new Float64Array(d + 1), vv = new Float64Array(d + 1); let b = 0; const lr = 0.05, b1 = 0.9, b2 = 0.999;
+  for (let ep = 1; ep <= epochs; ep++) {
+    const gr = new Float64Array(d + 1);
+    for (let i = 0; i < n; i++) { let s = b; const z = Z[i]; for (let j = 0; j < d; j++) s += w[j] * z[j]; const e = 1 / (1 + Math.exp(-s)) - R[i].y; for (let j = 0; j < d; j++) gr[j] += e * z[j]; gr[d] += e; }
+    for (let j = 0; j <= d; j++) { const gj = gr[j] / n + (j < d ? l2 * w[j] : 0); m[j] = b1 * m[j] + (1 - b1) * gj; vv[j] = b2 * vv[j] + (1 - b2) * gj * gj;
+      const st = lr * (m[j] / (1 - b1 ** ep)) / (Math.sqrt(vv[j] / (1 - b2 ** ep)) + 1e-8); if (j < d) w[j] -= st; else b -= st; }
+  }
+  return {cols, mu: [...mu], sd: [...sd], w: [...w], b};
+}
+function predLogit(M_, r) { let s = M_.b; for (let j = 0; j < M_.cols.length; j++) { const v = r.x[M_.cols[j]]; if (fin(v)) s += M_.w[j] * Math.max(-5, Math.min(5, (v - M_.mu[j]) / M_.sd[j])); } return 1 / (1 + Math.exp(-s)); }
+function usableCols(R) { return FEATS.filter(k => R.filter(r => fin(r.x[k])).length >= 0.9 * R.length); }
+function platt(scores, corr) { // P(correct) = sigmoid(a + b|s|), Newton steps
+  const n = scores.length; if (n < 300) return null; let a = 0, b = 0;
+  for (let it = 0; it < 25; it++) { let ga = 0, gb = 0, haa = 1e-9, hab = 0, hbb = 1e-9;
+    for (let i = 0; i < n; i++) { const x = Math.abs(scores[i]), p = 1 / (1 + Math.exp(-(a + b * x))), e = p - corr[i], w = p * (1 - p); ga += e; gb += e * x; haa += w; hab += w * x; hbb += w * x * x; }
+    hbb += 1e-3; const det = haa * hbb - hab * hab; a -= (hbb * ga - hab * gb) / det; b -= (haa * gb - hab * ga) / det; }
+  if (!fin(a) || !fin(b)) return null; if (b < 0) return [Math.min(a, 0), 0]; return [a, b];
+}
+const applyPlatt = (P, s) => P ? 1 / (1 + Math.exp(-(P[0] + P[1] * Math.abs(s)))) : 0.5;
+const STRATS = [...Object.keys(RULES), "ml_logreg", "ensemble"];
+const COMPS = STRATS.filter(k => !["random", "always_up", "ensemble"].includes(k));
+
+// Walk-forward over labelled rows. Returns per-row scores for every strategy and walk-forward calibrated probabilities.
+async function walkForward(R, {minTrainDays = 7, windowDays = 30, progress} = {}) {
+  const day = 288, cols = usableCols(R), n = R.length;
+  const sc = R.map(r => ruleScores(r));
+  const minTrain = Math.min(minTrainDays * day, Math.floor(n / 2));
+  for (let s = minTrain, k = 0; s < n; s += day, k++) {
+    const tr = R.slice(Math.max(0, s - 1 - windowDays * day), s - 1).filter(r => r.y != null);
+    if (tr.length >= 300) { const mdl = fitLogit(tr, cols, 0.004, 60); for (let i = s; i < Math.min(n, s + day); i++) sc[i].ml_logreg = 2 * predLogit(mdl, R[i]) - 1; }
+    progress && progress(0.05 + 0.75 * (s - minTrain) / Math.max(1, n - minTrain), "walk-forward training");
+    await sleep(0);
+  }
+  // ensemble: weights from trailing 14 days of earlier results only, updated daily
+  let wts = {}; const hist = [];
+  for (let i = 0; i < n; i++) {
+    if (i % day === 0) { wts = {}; const lo = Math.max(0, i - 14 * day);
+      for (const c of COMPS) { let k = 0, m = 0; for (let j = lo; j < i; j++) { const s = sc[j][c]; if (fin(s) && R[j].y != null) { m++; k += (s >= 0 ? 1 : 0) === R[j].y ? 1 : 0; } }
+        const p = betaPost(k, m); wts[c] = p.pBetter >= 0.9 ? p.mean - 0.5 : 0; } hist.push({t: R[i].t, w: {...wts}}); }
+    let num = 0, den = 0; for (const c of COMPS) if (wts[c] > 0 && fin(sc[i][c])) { num += wts[c] * Math.sign(sc[i][c]); den += wts[c]; }
+    sc[i].ensemble = den > 0 && num !== 0 ? num / den : (Math.sign(sc[i].momentum) || 1) * 1e-6;
+  }
+  // walk-forward calibration (refit daily on earlier rows only)
+  const prob = R.map(() => ({}));
+  for (const st of STRATS) { let P = null;
+    for (let i = 0; i < n; i++) { if (i % day === 0) { const s = [], c = []; for (let j = 0; j < i; j++) { const v = sc[j][st]; if (fin(v) && R[j].y != null) { s.push(v); c.push((v >= 0 ? 1 : 0) === R[j].y ? 1 : 0); } } P = s.length >= 500 ? platt(s, c) : null; }
+      prob[i][st] = fin(sc[i][st]) ? applyPlatt(P, sc[i][st]) : NaN; }
+    await sleep(0);
+  }
+  return {sc, prob, cols, minTrain, wHist: hist};
+}
+
+// ======================================================================
+// live model (trained on stored history; refreshed daily)
+// ======================================================================
+let Model = null; const Status = {train: {state: "idle"}, hist: {state: "idle"}};
+async function train() {
+  if (Status.train.state === "running") return;
+  Status.train = {state: "running", p: 0};
+  try {
+    const end = Math.floor(now() / 60) * 60, C = grid(Hist.range(end - 45 * 86400, end));
+    if (!C || C.n < 1440 * 3) { Status.train = {state: "waiting", msg: "Need at least 3 days of 1-minute history."}; return; }
+    const f = features(C), R = rows(C, f, S.strict).filter(r => r.y != null);
+    const W = await walkForward(R, {progress: p => Status.train.p = p});
+    const day = 288, oos = R.map((r, i) => i >= W.minTrain), cal = {}, weights = {}, oos30 = {};
+    for (const st of STRATS) { const s = [], c = []; R.forEach((r, i) => { if (oos[i] && fin(W.sc[i][st])) { s.push(W.sc[i][st]); c.push((W.sc[i][st] >= 0 ? 1 : 0) === r.y ? 1 : 0); } }); cal[st] = platt(s, c); oos30[st] = acc(c.slice(-30 * day)); }
+    for (const c of COMPS) { let k = 0, m = 0; for (let i = Math.max(W.minTrain, R.length - 14 * day); i < R.length; i++) { const s = W.sc[i][c]; if (fin(s)) { m++; k += (s >= 0 ? 1 : 0) === R[i].y ? 1 : 0; } }
+      const p = betaPost(k, m); weights[c] = {w: p.pBetter >= 0.9 ? p.mean - 0.5 : 0, acc: m ? k / m : NaN, n: m, shrunk: p.mean, pBetter: p.pBetter}; }
+    const cols = W.cols, final = fitLogit(R.slice(-30 * day), cols, 0.004, 200);
+    const absMove = R.slice(-7 * day).reduce((a, r) => a + Math.abs(r.ret), 0) / Math.min(R.length, 7 * day);
+    Model = {trainedAt: now(), strict: S.strict, delay: S.delay, logit: final, cal, weights, oos30, absMove, n: R.length, range: [R[0].t, R[R.length - 1].t], cols};
+    await Store.kvSet("model", Model);
+    Status.train = {state: "done", at: now()};
+  } catch (e) { console.error(e); Status.train = {state: "error", msg: String(e)}; }
+}
+
+// ======================================================================
+// live prediction, locking, scoring
+// ======================================================================
+const Preds = new Map(); let prelim = null; const trail = [];
+function liveRows() {
+  const end = Math.floor(now() / 60) * 60, rs = Hist.range(end - 3 * 86400, end);
+  if (M.cur1m && !Hist.map.has(M.cur1m.t)) rs.push(M.cur1m);
+  return grid(rs);
+}
+function supRes(C, price) {
+  if (!C || C.n < 60) return {};
+  const n = C.n, s = Math.max(0, n - 720), b5 = [];
+  for (let i = s; i < n; i += 5) { let hi = -Infinity, lo = Infinity; for (let j = i; j < Math.min(n, i + 5); j++) if (fin(C.h[j])) { hi = Math.max(hi, C.h[j]); lo = Math.min(lo, C.l[j]); } if (isFinite(hi)) b5.push([hi, lo]); }
+  const piv = []; for (let i = 3; i < b5.length - 3; i++) { const win = b5.slice(i - 3, i + 4); if (b5[i][0] === Math.max(...win.map(x => x[0]))) piv.push(b5[i][0]); if (b5[i][1] === Math.min(...win.map(x => x[1]))) piv.push(b5[i][1]); }
+  piv.push(Math.max(...b5.map(x => x[0])), Math.min(...b5.map(x => x[1])));
+  const sup = piv.filter(p => p < price).sort((a, b) => b - a), res = piv.filter(p => p > price).sort((a, b) => a - b);
+  return {s: sup[0], r: res[0], sups: [...new Set(sup.map(x => Math.round(x)))].slice(0, 3), ress: [...new Set(res.map(x => Math.round(x)))].slice(0, 3)};
+}
+function predictFor(start) {
+  const C = liveRows(); if (!C || C.n < 120) return {err: "Not enough price history yet (downloading?)"};
+  const f = features(C), lag = S.strict ? 1 : 0, i = (aMin(start) - 60 - lag * 60 - C.t0) / 60, idx = Math.max(0, Math.min(C.n - 1, i));
+  const r = {t: start, x: {}}; for (const k of FEATS) r.x[k] = f[k][idx];
+  const bs = bookStats(); r.book = bs ? bs.imb10 : NaN;
+  const sc = ruleScores(r);
+  const mdl = Model && Model.strict === S.strict && (Model.delay || 0) === S.delay ? Model : null;
+  if (mdl) { sc.ml_logreg = 2 * predLogit(mdl.logit, r) - 1;
+    let num = 0, den = 0; for (const c of COMPS) { const w = mdl.weights[c]?.w || 0; if (w > 0 && fin(sc[c])) { num += w * Math.sign(sc[c]); den += w; } }
+    sc.ensemble = den > 0 && num !== 0 ? num / den : (Math.sign(sc.momentum) || 1) * 1e-6; }
+  const calls = {}; for (const [k, s] of Object.entries(sc)) calls[k] = {d: s >= 0 ? "UP" : "DOWN", s, p: mdl ? applyPlatt(mdl.cal[k], s) : 0.5, active: Math.abs(s) > 1e-5};
+  const off = calls[S.official] ? S.official : (calls.ensemble ? "ensemble" : "regime_adaptive"), oc = calls[off];
+  const cb = M.src.coinbase, price = fresh("coinbase") && cb.price ? cb.price : C.c[C.n - 1];
+  let absMove = 0, k = 0; for (let j = Math.max(5, C.n - 1440); j < C.n; j++) if (fin(C.c[j]) && fin(C.c[j - 5])) { absMove += Math.abs(Math.log(C.c[j] / C.c[j - 5])) * 1e4; k++; }
+  absMove = k ? absMove / k : (mdl ? mdl.absMove : 10);
+  const pUp = oc.d === "UP" ? oc.p : 1 - oc.p, expBps = (2 * pUp - 1) * absMove, sr = supRes(C, price), reg = regime(r);
+  const ex = []; const up = Object.entries(calls).filter(([k2, c]) => c.active && c.d === "UP" && COMPS.includes(k2)).length, dn = Object.entries(calls).filter(([k2, c]) => c.active && c.d === "DOWN" && COMPS.includes(k2)).length;
+  ex.push(`Regime: ${reg.replace("_", " ")}. Strategies with a signal: ${up} UP, ${dn} DOWN.`);
+  if (!mdl) ex.push("No trained model yet: probabilities stay at 50% until there is out-of-sample evidence.");
+  else if (off === "ensemble") { const act = Object.entries(mdl.weights).filter(([, v]) => v.w > 0);
+    ex.push(act.length ? "Ensemble uses only strategies with significant out-of-sample accuracy: " + act.map(([k2, v]) => `${lab(k2)} (${F.pct(v.shrunk)})`).join(", ") : "No strategy has shown a statistically significant edge over the last 14 days, so the ensemble has no weights and its probability stays near 50%."); }
+  if (mdl) { const L = mdl.logit, con = L.cols.map((c, j) => [c, fin(r.x[c]) ? L.w[j] * Math.max(-5, Math.min(5, (r.x[c] - L.mu[j]) / L.sd[j])) : 0]).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 4);
+    ex.push("Largest logistic-model contributions: " + con.map(([c, v]) => `${c} (${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(2)})`).join(", ")); }
+  const notes = []; const r5 = r.x.rsi_5m; if (r5 > 70 || r5 < 30) notes.push(`5m RSI ${r5.toFixed(0)} (${r5 > 70 ? "overbought" : "oversold"})`);
+  if (Math.abs(r.x.bb_z_1m) > 2) notes.push(`price ${F.sg(r.x.bb_z_1m, 1)} sd from 20-min mean`); if (Math.abs(r.x.flow_imb_5) > 0.2) notes.push(`5-min taker flow ${F.pct(r.x.flow_imb_5, 0)}`);
+  if (fin(r.book) && Math.abs(r.book) > 0.3) notes.push(`book imbalance ${F.pct(r.book, 0)}`); if (r.x.brk_hi_60 > 0) notes.push("above the prior hour's high"); if (r.x.brk_lo_60 < 0) notes.push("below the prior hour's low");
+  if (notes.length) ex.push("Notable: " + notes.join("; ") + ".");
+  const age = cb ? Date.now() / 1000 - cb.last : Infinity, histMin = C.c.filter(fin).length;
+  return {start, end: start + 300, made: now(), strategy: off, dir: oc.d, prob: oc.p, score: oc.s, calibrated: !!(mdl && mdl.cal[off]), price, predClose: price * Math.exp(expBps / 1e4),
+    expBps, absMove, regime: reg, support: sr.s, resistance: sr.r, levels: sr, calls, x: r.x, book: r.book, ex, age, dataOk: age <= S.staleAfter && histMin >= 1440, histMin};
+}
+const LOCK_KEYS = ["start", "end", "lockedAt", "strategy", "dir", "prob", "predClose", "priceAtLock", "regime", "support", "resistance", "dataOk", "age", "calls", "x", "ex"];
+const lockHash = o => { let h = 2166136261; const s = JSON.stringify(LOCK_KEYS.map(k => o[k])); for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(16); };
+async function lock(start) {
+  if (Preds.has(start)) return;
+  const p = predictFor(start);
+  let rec;
+  if (p.err) rec = {start, end: start + 300, lockedAt: now(), strategy: S.official, dir: "NONE", prob: 0.5, status: "void", voidReason: p.err};
+  else rec = {start, end: start + 300, lockedAt: now(), strategy: p.strategy, dir: p.dir, prob: p.prob, predClose: p.predClose, priceAtLock: p.price, regime: p.regime, support: p.support,
+    resistance: p.resistance, dataOk: p.dataOk, age: p.age, calls: Object.fromEntries(Object.entries(p.calls).map(([k, c]) => [k, {d: c.d, p: c.p}])), x: p.x, ex: p.ex, status: "locked"};
+  rec.delay = S.delay; rec.aOpen = anc(start); rec.aClose = anc(start + 300);
+  rec.hash = lockHash(rec);
+  Object.freeze(rec.calls); Object.freeze(rec.x);
+  Preds.set(start, rec); await Store.putMany("preds", [rec]);
+  prelim = {...p, locked: true};
+}
+async function setOutcome(rec, fields) { // outcome fields only; locked fields are never rewritten
+  const out = {...rec}; for (const [k, v] of Object.entries(fields)) { if (LOCK_KEYS.includes(k) || ["delay", "aOpen", "aClose", "hash"].includes(k)) throw new Error("attempt to modify locked field " + k); out[k] = v; }
+  Preds.set(rec.start, out); await Store.putMany("preds", [out]);
+}
+async function processBoundaries() {
+  const t = now();
+  for (const rec of Preds.values()) {
+    const ao = rec.aOpen ?? rec.start, ac = rec.aClose ?? rec.end;
+    if (rec.status === "locked" && t >= ao + 3 && t - ao < 100) { const tr = priceAt(ao); if (tr) await setOutcome(rec, {status: "open", open: tr.p, openTradeTime: tr.t, openSrc: "live trade"}); }
+    else if (rec.status === "open" && t >= ac + 3 && t - ac < 100) { const tr = priceAt(ac); if (tr) await finalize(rec, rec.open, tr.p, tr.t, "live trade"); }
+  }
+}
+async function finalize(rec, op, cp, ct, how) {
+  const actual = cp >= op ? "UP" : "DOWN", calls = {};
+  for (const [k, c] of Object.entries(rec.calls || {})) calls[k] = c.d === actual ? 1 : 0;
+  await setOutcome(rec, {status: "scored", open: op, close: cp, closeTradeTime: ct, closeSrc: how, actual, move: cp - op, correct: rec.dir === actual ? 1 : 0, callsCorrect: calls, scoredAt: now()});
+}
+async function recover() { // intervals missed while the tab was closed: exact boundary prices from 1-minute candle closes
+  const t = now();
+  for (const rec of [...Preds.values()]) {
+    const ao = rec.aOpen ?? rec.start, ac = rec.aClose ?? rec.end;
+    if (!["locked", "open"].includes(rec.status) || t - ac < 120) continue;
+    const k0 = Math.floor(ao / 60) * 60 - 60, k1 = Math.floor(ac / 60) * 60 - 60;
+    let c0 = Hist.map.get(k0), c1 = Hist.map.get(k1);
+    if (!c0 || !c1) { try { const rs = await fetchCandles(k0 - 60, k1 + 120); rs.forEach(r => { if (!Hist.map.has(r.t)) Hist.map.set(r.t, r); }); await Store.putMany("candles", rs); c0 = Hist.map.get(k0); c1 = Hist.map.get(k1); } catch (e) {} }
+    if (c0 && c1) await finalize(rec, rec.open ?? c0.c, c1.c, null, ac % 60 ? "1-minute candle close nearest before the anchor (tab was not open; minute resolution)" : "1-minute candle close (tab was not open at the boundary)");
+    else if (t - rec.end > 6 * 3600) await setOutcome(rec, {status: "void", voidReason: "no price data for this interval"});
+  }
+}
+let lastPrelim = 0, busy = false;
+async function loop() {
+  if (busy) return; busy = true;
+  try {
+    const t = now(), nb = nextStart(t);
+    if (t >= anc(nb) - S.lockOffset && !Preds.has(nb)) await lock(nb);
+    else if (t - lastPrelim >= S.prelimEvery && t < anc(nb) - S.lockOffset) { lastPrelim = t; prelim = predictFor(nb); if (!prelim.err) { trail.push({s: nb, d: prelim.dir, p: prelim.prob}); while (trail.length > 120) trail.shift(); } }
+    await processBoundaries();
+  } catch (e) { console.error(e); }
+  busy = false;
+}
+
+// ======================================================================
+// rendering
+// ======================================================================
+const TABS = ["Live", "Analytics", "Backtest", "Settings"];
+let tab = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "Live";
+function setTab(tb) { tab = tb; location.hash = tb; TABS.forEach(x => $("p-" + x).classList.toggle("on", x === tb)); renderNav(); if (tb === "Analytics") renderAnalytics(); if (tb === "Settings") renderSettings(); }
+function renderNav() { $("nav").innerHTML = TABS.map(x => `<button data-tab="${x}" class="${x === tab ? "on" : ""}">${x}</button>`).join(""); }
+$("nav").addEventListener("click", e => { const b = e.target.closest("button"); if (b) setTab(b.dataset.tab); });
+
+// --- chart ---
+const TFS = [["5s", 5], ["15s", 15], ["30s", 30], ["1m", 60], ["5m", 300], ["15m", 900], ["1h", 3600]];
+let tf = 60, visible = 120, offsetBars = 0, hover = null, drag = null;
+$("tfs").innerHTML = TFS.map(([n, s]) => `<button data-s="${s}" class="${s === 60 ? "on" : ""}">${n}</button>`).join("") + `<span class="small muted" id="tfnote"></span>`;
+$("tfs").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; tf = +b.dataset.s; offsetBars = 0; [...$("tfs").querySelectorAll("button")].forEach(x => x.classList.toggle("on", x === b)); drawChart(); });
+function candlesFor(sec) {
+  if (sec < 60) { const out = new Map(); for (const b of M.sec1) { const k = b.t - b.t % sec; const c = out.get(k); if (!c) out.set(k, {t: k, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v}); else { c.h = Math.max(c.h, b.h); c.l = Math.min(c.l, b.l); c.c = b.c; c.v += b.v; } } return [...out.values()].slice(-400); }
+  const end = Math.floor(now() / 60) * 60, mins = Math.min(400 * sec / 60, 60 * 24 * 20), rs = Hist.range(end - mins * 60, end + 60); if (M.cur1m && !Hist.map.has(M.cur1m.t)) rs.push(M.cur1m);
+  const out = new Map(); for (const r of rs) { const k = r.t - r.t % sec; const c = out.get(k); if (!c) out.set(k, {t: k, o: r.o, h: r.h, l: r.l, c: r.c, v: r.v}); else { c.h = Math.max(c.h, r.h); c.l = Math.min(c.l, r.l); c.c = r.c; c.v += r.v; } }
+  return [...out.values()].sort((a, b) => a.t - b.t).slice(-400);
+}
+function drawChart() {
+  const cv = $("chart"), W = cv.parentElement.clientWidth - 28, H = 430, dpr = devicePixelRatio || 1; cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + "px"; cv.style.height = H + "px";
+  const x = cv.getContext("2d"); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, H);
+  $("tfnote").textContent = tf < 60 ? " sub-minute candles exist only since this page was opened" : "";
+  const all = candlesFor(tf), n = Math.min(visible, all.length), endI = Math.max(n, all.length - offsetBars), D = all.slice(Math.max(0, endI - n), endI);
+  const AX = 78, AY = 22, PW = W - AX, VH = Math.round((H - AY) * 0.2), PH = H - AY - VH - 6;
+  x.font = "11px ui-monospace, Menlo, monospace";
+  if (!D.length) { x.fillStyle = "#8a94a6"; x.fillText("Waiting for market data…", 20, 30); return; }
+  const lines = []; const cur = Preds.get(curStart(now()));
+  if (cur && fin(cur.open)) lines.push([cur.open, "#f0b90b", "interval open"]); if (cur && fin(cur.predClose)) lines.push([cur.predClose, "#5aa9ff", "predicted close"]);
+  if (prelim && !prelim.err) { if (fin(prelim.support)) lines.push([prelim.support, "#16c78499", "support"]); if (fin(prelim.resistance)) lines.push([prelim.resistance, "#ea394399", "resistance"]); }
+  let lo = Infinity, hi = -Infinity, vm = 0; for (const d of D) { lo = Math.min(lo, d.l); hi = Math.max(hi, d.h); vm = Math.max(vm, d.v || 0); }
+  for (const [p] of lines) if (p > lo - (hi - lo) * 0.6 && p < hi + (hi - lo) * 0.6) { lo = Math.min(lo, p); hi = Math.max(hi, p); }
+  const pad = (hi - lo) * 0.06 || hi * 0.001; lo -= pad; hi += pad;
+  const Y = p => 6 + (hi - p) / (hi - lo) * PH, bw = PW / visible, x0 = PW - D.length * bw, X = i => x0 + i * bw + bw / 2;
+  const raw = (hi - lo) / 6, mag = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw);
+  for (let p = Math.ceil(lo / step) * step; p <= hi; p += step) { x.strokeStyle = "#1c2330"; x.beginPath(); x.moveTo(0, Y(p)); x.lineTo(PW, Y(p)); x.stroke(); x.fillStyle = "#8a94a6"; x.fillText(p.toLocaleString("en-US", {maximumFractionDigits: step < 1 ? 2 : 0}), PW + 6, Y(p) + 4); }
+  const every = Math.max(1, Math.round(90 / bw));
+  D.forEach((d, i) => { if ((D.length - 1 - i) % every) return; const t = new Date(d.t * 1000); const s = tf >= 3600 ? t.toLocaleString([], {month: "short", day: "numeric", hour: "2-digit"}) : t.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: tf < 60 ? "2-digit" : undefined});
+    x.fillStyle = "#8a94a6"; x.fillText(s, Math.min(PW - 60, Math.max(0, X(i) - 22)), H - 6); x.strokeStyle = "#1c2330"; x.beginPath(); x.moveTo(X(i), 6); x.lineTo(X(i), H - AY); x.stroke(); });
+  const ist = anc(curStart(now())), mi = D.findIndex(d => d.t >= ist - (ist % tf + tf) % tf);
+  if (mi >= 0) { const mx = x0 + mi * bw; x.strokeStyle = "#f0b90b"; x.setLineDash([3, 3]); x.beginPath(); x.moveTo(mx, 6); x.lineTo(mx, H - AY); x.stroke(); x.setLineDash([]); x.fillStyle = "#f0b90b"; x.fillText("interval start", mx - 90 > 0 ? mx - 90 : mx + 3, 18); }
+  const vt = 6 + PH + 6;
+  D.forEach((d, i) => { const col = d.c >= d.o ? "#16c784" : "#ea3943", xx = X(i); x.strokeStyle = x.fillStyle = col; x.beginPath(); x.moveTo(xx, Y(d.h)); x.lineTo(xx, Y(d.l)); x.stroke();
+    const tp = Y(Math.max(d.o, d.c)), bt = Y(Math.min(d.o, d.c)), w2 = Math.max(1, bw * 0.7); x.fillRect(xx - w2 / 2, tp, w2, Math.max(1, bt - tp));
+    if (vm) { const vh = (d.v || 0) / vm * VH; x.globalAlpha = 0.45; x.fillRect(xx - w2 / 2, vt + VH - vh, w2, vh); x.globalAlpha = 1; } });
+  for (const [p, col, nm] of lines) { if (p < lo || p > hi) continue; x.strokeStyle = col; x.setLineDash([5, 4]); x.beginPath(); x.moveTo(0, Y(p)); x.lineTo(PW, Y(p)); x.stroke(); x.setLineDash([]);
+    x.fillStyle = col; x.fillRect(PW, Y(p) - 8, AX, 16); x.fillStyle = "#0b0e14"; x.fillText(p.toFixed(0), PW + 6, Y(p) + 4); x.fillStyle = col; x.fillText(nm, 6, Y(p) - 4); }
+  const L = D[D.length - 1]; x.fillStyle = L.c >= L.o ? "#16c784" : "#ea3943"; x.fillRect(PW, Y(L.c) - 9, AX, 18); x.fillStyle = "#fff"; x.fillText(L.c.toFixed(2), PW + 5, Y(L.c) + 4);
+  if (hover && hover.x < PW) { const i = Math.floor((hover.x - x0) / bw), d = D[i]; x.strokeStyle = "#5b6577"; x.setLineDash([2, 3]); x.beginPath(); x.moveTo(hover.x, 6); x.lineTo(hover.x, H - AY); x.moveTo(0, hover.y); x.lineTo(PW, hover.y); x.stroke(); x.setLineDash([]);
+    if (d) { const s = `${new Date(d.t * 1000).toLocaleString()}  O ${d.o.toFixed(2)}  H ${d.h.toFixed(2)}  L ${d.l.toFixed(2)}  C ${d.c.toFixed(2)}  V ${(d.v || 0).toFixed(3)}`; x.fillStyle = "rgba(11,14,20,.85)"; x.fillRect(4, 4, x.measureText(s).width + 10, 18); x.fillStyle = d.c >= d.o ? "#16c784" : "#ea3943"; x.fillText(s, 9, 17); } }
+}
+const cvEl = $("chart");
+cvEl.addEventListener("wheel", e => { e.preventDefault(); visible = Math.max(20, Math.min(400, Math.round(visible * (e.deltaY > 0 ? 1.12 : 0.89)))); drawChart(); }, {passive: false});
+cvEl.addEventListener("mousemove", e => { const r = cvEl.getBoundingClientRect(); hover = {x: e.clientX - r.left, y: e.clientY - r.top}; if (drag) { const bw = (cvEl.clientWidth - 78) / visible; offsetBars = Math.max(0, drag.o + Math.round((hover.x - drag.x) / bw)); } drawChart(); });
+cvEl.addEventListener("mousedown", e => { const r = cvEl.getBoundingClientRect(); drag = {x: e.clientX - r.left, o: offsetBars}; });
+addEventListener("mouseup", () => drag = null); cvEl.addEventListener("mouseleave", () => { hover = null; drag = null; drawChart(); });
+cvEl.addEventListener("dblclick", () => { offsetBars = 0; visible = 120; drawChart(); });
+
+const dot = ok => `<span class="dot ${ok === null ? "" : ok ? "ok" : "bad"}"></span>`;
+const cls = v => v > 0 ? "up" : v < 0 ? "down" : "";
+function scored() { return [...Preds.values()].filter(p => p.status === "scored").sort((a, b) => a.start - b.start); }
+
+function record(list) { const w = list.filter(p => p.correct === 1).length; return {w, l: list.length - w}; }
+function renderTop() {
+  const cb = M.src.coinbase, p = cb && fresh("coinbase") ? cb.price : null, comp = composite();
+  $("px").textContent = F.usd(p); $("px").className = "price";
+  $("pxsub").textContent = comp ? `composite of fresh feeds ${F.usd(comp)}` : "";
+  $("srcs").innerHTML = ["coinbase", "coinbase_book", "kraken", "binance_us", "kraken_futures", "kalshi"].map(n => { const s = M.src[n]; const ok = !s ? null : ["kraken_futures", "kalshi"].includes(n) ? s.connected && !s.err : fresh(n);
+    return `<span title="${esc(s && s.err || "")}">${dot(ok)}${n}</span>`; }).join("");
+  const w = [];
+  if (!fresh("coinbase")) w.push(cb && cb.last ? `Coinbase feed silent for ${Math.round(Date.now() / 1000 - cb.last)}s: predictions locked now will be flagged and boundary prices may come from candles.` : `Connecting to Coinbase… ${esc(cb && cb.err || "")}`);
+  for (const n of ["kraken", "binance_us"]) { const s = M.src[n]; if (s && !fresh(n) && s.reconnects > 1) w.push(`${n}: ${esc(s.err || "not connected")}`); }
+  if (!Store.ok) w.push("Browser storage unavailable: predictions will be lost when you close this tab. " + esc(Store.err || ""));
+  if (Status.hist.state === "failed") w.push("Could not download price history: " + esc(Status.hist.err));
+  if (Math.abs(clockOffset()) > 1) w.push(`Your computer clock differs from Coinbase by ${clockOffset().toFixed(1)}s; timing is corrected to exchange time.`);
+  let html = w.length ? `<div class="warnbar">${w.map(s => "⚠ " + s).join("<br>")}</div>` : "";
+  if (Status.hist.state === "running") html += `<div class="infobar">${esc(Status.hist.msg || "Downloading price history")} (${F.pct(Status.hist.p, 0)})</div>`;
+  if (Status.train.state === "running") html += `<div class="infobar">Training models walk-forward: ${F.pct(Status.train.p, 0)}</div>`;
+  $("warn").innerHTML = html;
+  const t = now(), nb = nextStart(t), left = anc(nb) - t, lk = left - S.lockOffset;
+  $("cd").innerHTML = `<div class="cd"><div class="muted">Next interval ${F.hm(nb)}–${F.hm(nb + 300)}${S.delay ? ` (prices read at ${F.time(anc(nb))})` : ""} starts in</div><div class="cdt">${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")}</div>
+    <div class="bar"><div style="width:${(1 - left / 300) * 100}%"></div></div><div class="small" style="color:var(--gold);margin-top:6px">${lk > 0 ? `Prediction locks in ${Math.ceil(lk)}s` : "Prediction locked"}</div></div>`;
+  $("clock").textContent = new Date(t * 1000).toLocaleTimeString() + (clockOffset() ? " (exchange time)" : "");
+}
+function renderPred() {
+  const p = prelim, t = now(), nb = nextStart(t);
+  if (!p) { $("pred").innerHTML = `<h3>Next interval</h3><div class="empty">Computing first prediction…</div>`; return; }
+  if (p.err) { $("pred").innerHTML = `<h3>Next interval</h3><div class="empty">${esc(p.err)}</div>`; return; }
+  const locked = p.locked && p.start === nb, up = p.dir === "UP", tr = trail.filter(x => x.s === p.start);
+  $("pred").innerHTML = `<h3>Next interval ${F.hm(p.start)}–${F.hm(p.end)} <span class="tag ${locked ? "locked" : "prelim"}">${locked ? "LOCKED" : "PRELIMINARY"}</span></h3>
+    <div class="big ${up ? "up" : "down"}">${up ? "▲ UP" : "▼ DOWN"}</div>
+    <div class="kv"><div><label>Probability correct</label><b>${F.pct(p.prob)}</b>${p.calibrated ? "" : ' <span class="small muted">uncalibrated</span>'}</div><div><label>Strategy</label><b>${lab(p.strategy)}</b></div>
+    <div><label>Predicted close</label><b>${F.usd(p.predClose)}</b></div><div><label>Expected move</label><b class="${cls(p.expBps)}">${F.sg(p.predClose - p.price)} (${F.sg(p.expBps, 1)} bps)</b></div>
+    <div><label>Typical |5-min move|</label><b>${F.n(p.absMove, 1)} bps</b></div><div><label>Regime</label><b>${p.regime.replace("_", " ")}</b></div>
+    <div><label>Support</label><b class="up">${F.usd(p.support, 0)}</b></div><div><label>Resistance</label><b class="down">${F.usd(p.resistance, 0)}</b></div></div>
+    ${p.prob < 0.5 && p.calibrated ? '<div class="note">Calibrated probability is below 50%: out of sample, calls like this have been right slightly less than half the time. Treat it as no edge.</div>' : ""}
+    <ul class="ex">${p.ex.map(s => `<li>${esc(s)}</li>`).join("")}</ul>
+    <div class="note">Computed ${F.time(p.made)} · data age ${fin(p.age) ? p.age.toFixed(1) + "s" : "—"} · history ${Math.round(p.histMin / 60)}h · ${p.dataOk ? '<span class="up">data OK</span>' : '<span class="down">data incomplete (needs a live feed and 24h of history)</span>'}</div>
+    ${tr.length > 1 ? `<div class="trail" title="preliminary calls this interval">${tr.map(x => `<i class="${x.d === "UP" ? "up-bg" : "down-bg"}" style="opacity:${0.35 + Math.min(0.65, Math.abs(x.p - 0.5) * 8)}"></i>`).join("")}</div>` : ""}`;
+}
+function renderCur() {
+  const st = curStart(now()), c = Preds.get(st), cb = M.src.coinbase, px = cb && fresh("coinbase") ? cb.price : null;
+  if (!c) { $("cur").innerHTML = `<h3>Current interval</h3><div class="empty">No prediction was locked for this interval (the page was opened mid-interval).</div>`; return; }
+  if (c.status === "void") { $("cur").innerHTML = `<h3>Current interval</h3><div class="empty">Void: ${esc(c.voidReason)}</div>`; return; }
+  const mv = fin(c.open) && px ? px - c.open : null, win = mv == null ? null : (c.dir === "UP" ? mv >= 0 : mv < 0);
+  $("cur").innerHTML = `<h3>Current interval ${F.hm(c.start)}–${F.hm(c.end)}</h3>
+    <div class="row" style="justify-content:space-between"><div class="mid ${c.dir === "UP" ? "up" : "down"}">${c.dir === "UP" ? "▲ UP" : "▼ DOWN"} <span class="small muted">${F.pct(c.prob)}</span></div>${win == null ? "" : `<span class="pill ${win ? "up-bg" : "down-bg"}">${win ? "currently winning" : "currently losing"}</span>`}</div>
+    <div class="kv" style="margin-top:8px"><div><label>Open (price at ${F.time(c.aOpen ?? c.start)})</label><b>${F.usd(c.open)}</b></div><div><label>Now</label><b>${F.usd(px)}</b></div>
+    <div><label>Move since open</label><b class="${cls(mv)}">${F.sg(mv)}</b></div><div><label>Predicted close</label><b>${F.usd(c.predClose)}</b></div></div>
+    ${c.openTradeTime ? `<div class="note">Opening price = last Coinbase trade at or before ${F.time(c.aOpen ?? c.start)} (trade at ${new Date(c.openTradeTime * 1000).toISOString().slice(11, 23)} UTC).</div>` : '<div class="note">Waiting for the first trade after the boundary to confirm the opening price…</div>'}
+    ${c.dataOk ? "" : '<div class="note down">Locked with stale data or under 24h of history: excluded from headline accuracy.</div>'}`;
+}
+function renderPerf() {
+  const all = scored(), sc = all.filter(p => p.dataOk), c = sc.map(p => p.correct);
+  if (!sc.length) { $("perf").innerHTML = `<h3>Live performance</h3><div class="empty">${all.length ? `${all.length} scored predictions were locked with incomplete data and are excluded (see Analytics).` : "No scored predictions yet. The first result arrives after one full interval."}</div>`; return; }
+  const o = acc(c), s = streaks(c);
+  $("perf").innerHTML = `<h3>Live performance <span class="muted">${sc.length} scored</span></h3>
+    <div class="row" style="gap:16px;margin-bottom:8px"><div class="price">${F.pct(o.acc)}</div><div class="small muted">95% CI ${F.pct(o.lo)}–${F.pct(o.hi)}<br>p vs 50%: ${F.p(o.p)}</div><div class="price ${s.cur >= 0 ? "up" : "down"}" style="margin-left:auto;font-size:22px">${s.cur >= 0 ? "W" + s.cur : "L" + -s.cur}</div></div>
+    <table><tr><th>Last</th><th>n</th><th>Accuracy</th><th>95% CI</th></tr>${[10, 25, 50, 100, 500].map(k => { const a = acc(c.slice(-k)); return `<tr><td>${k}</td><td>${a.n}</td><td class="${a.acc > 0.5 ? "up" : a.acc < 0.5 ? "down" : ""}">${F.pct(a.acc)}</td><td class="muted">${F.pct(a.lo, 0)}–${F.pct(a.hi, 0)}</td></tr>`; }).join("")}</table>
+    ${o.n < 400 ? `<div class="note">With ${o.n} results the 95% interval is about ±${(98 / Math.sqrt(o.n)).toFixed(0)} points: too wide to separate skill from luck.</div>` : ""}`;
+}
+function renderRecent() {
+  const r = [...Preds.values()].sort((a, b) => b.start - a.start).slice(0, 25);
+  $("recent").innerHTML = `<h3>Recent predictions</h3><div class="scroll"><table><tr><th>Interval</th><th>Call</th><th>Prob</th><th>Open</th><th>Close</th><th>Result</th></tr>${r.map(p => `<tr><td>${F.hm(p.start)}</td><td class="${p.dir === "UP" ? "up" : p.dir === "DOWN" ? "down" : ""}">${p.dir}</td><td>${F.pct(p.prob)}</td><td>${F.n(p.open)}</td><td>${F.n(p.close)}</td>
+    <td>${p.status === "scored" ? `<span class="pill ${p.correct ? "up-bg" : "down-bg"}">${p.correct ? "✓" : "✗"} ${p.actual}</span>` : `<span class="muted" title="${esc(p.voidReason || "")}">${p.status}</span>`}</td></tr>`).join("")}</table></div>`;
+}
+function renderStrats() {
+  const calls = prelim && prelim.calls || {}, live = {}; for (const p of scored().filter(p => p.dataOk && p.callsCorrect)) for (const [k, v] of Object.entries(p.callsCorrect)) (live[k] = live[k] || []).push(v);
+  $("strats").innerHTML = `<h3>Strategy calls (next interval)</h3><table><tr><th>Strategy</th><th>Call</th><th>P(correct)</th><th>Live acc (n)</th><th>Weight</th></tr>${Object.entries(calls).map(([k, c]) => { const a = live[k] ? acc(live[k]) : null, w = Model && Model.weights[k];
+    return `<tr><td>${lab(k)}</td><td class="${c.d === "UP" ? "up" : "down"}">${c.active ? c.d : `<span class="muted">${c.d}*</span>`}</td><td>${F.pct(c.p)}</td><td>${a ? `${F.pct(a.acc)} (${a.n})` : "—"}</td><td>${w && w.w > 0 ? (w.w * 100).toFixed(1) : ""}</td></tr>`; }).join("")}</table>
+    <div class="note">* no signal; falls back to the last minute's direction. Weight is non-zero only when 14-day out-of-sample accuracy is significantly above 50%.</div>`;
+}
+const INDS = [["rsi_1m", "RSI 1m", 0], ["rsi_5m", "RSI 5m", 0], ["rsi_15m", "RSI 15m", 0], ["stochrsi_1m", "Stoch RSI", 2], ["macd_1m", "MACD hist 1m (bps)", 2], ["macd_5m", "MACD hist 5m (bps)", 2], ["ema9_21", "EMA9 − EMA21 (bps)", 1],
+  ["vwap_dev", "vs VWAP (ATRs)", 2], ["bb_z_1m", "Bollinger z", 2], ["atr_bps", "ATR 1m (bps)", 1], ["rv_ratio", "Volatility vs 24h", 2], ["r5", "Return 5m (bps)", 1], ["r15", "Return 15m (bps)", 1],
+  ["er60", "Trend efficiency 1h", 2], ["vol_z5", "Volume z (5m)", 2], ["hh_ll_6", "Higher highs − lower lows", 0], ["obv_div_30", "Price/volume divergence", 2], ["flow_imb_5", "Taker flow 5m", "%"]];
+function renderInds() {
+  const x = prelim && prelim.x || {};
+  $("inds").innerHTML = `<h3>Indicator readings</h3><div class="ind">${INDS.map(([k, n, d]) => { const v = x[k]; const c = k.startsWith("rsi") && fin(v) ? (v > 70 ? "down" : v < 30 ? "up" : "") : "";
+    return `<div><span class="muted">${n}</span><b class="${c}">${d === "%" ? F.pct(v, 0) : F.n(v, d)}</b></div>`; }).join("")}<div><span class="muted">Book imbalance (±10 bps)</span><b>${F.pct(prelim && prelim.book, 0)}</b></div></div>
+    <div class="note">Inputs, not verdicts. The Backtest page tests which ones have shown out-of-sample value.</div>`;
+}
+function renderBook() {
+  const st = bookStats(); if (!st) { $("book").innerHTML = `<h3>Order book</h3><div class="empty">No live order book yet.</div>`; return; }
+  let cb = 0, ca = 0; const bids = st.side.bids.slice(0, 14).map(([p, q]) => (cb += q, [p, q, cb])), asks = st.side.asks.slice(0, 14).map(([p, q]) => (ca += q, [p, q, ca])), mx = Math.max(cb, ca);
+  $("book").innerHTML = `<h3>Order book <span class="muted">${st.n}</span></h3><div class="small muted" style="margin-bottom:6px">spread ${F.n(st.spread, 2)} bps · imbalance ±10bps <b class="${cls(st.imb10)}">${F.pct(st.imb10, 0)}</b> · top-10 <b class="${cls(st.top10)}">${F.pct(st.top10, 0)}</b></div>
+    <div class="ob">${asks.reverse().map(([p, q, c]) => `<div class="obr"><i style="width:${c / mx * 100}%;background:var(--down)"></i><span class="down">${p.toFixed(2)}</span><span>${q.toFixed(4)}</span></div>`).join("")}
+    <div class="obm">${F.usd(st.mid)}</div>${bids.map(([p, q, c]) => `<div class="obr"><i style="width:${c / mx * 100}%;background:var(--up)"></i><span class="up">${p.toFixed(2)}</span><span>${q.toFixed(4)}</span></div>`).join("")}</div>`;
+}
+function renderFlow() {
+  const f1 = flow(60), f5 = flow(300), d = M.deriv;
+  $("flow").innerHTML = `<h3>Order flow & derivatives</h3><div class="kv"><div><label>Taker buy / sell 1m (BTC)</label><b>${F.n(f1.b)} / ${F.n(f1.s)}</b></div><div><label>Imbalance 1m</label><b class="${cls(f1.imb)}">${F.pct(f1.imb, 0)}</b></div>
+    <div><label>Taker buy / sell 5m</label><b>${F.n(f5.b)} / ${F.n(f5.s)}</b></div><div><label>Imbalance 5m</label><b class="${cls(f5.imb)}">${F.pct(f5.imb, 0)}</b></div>
+    <div><label>Funding (Kraken perp)</label><b>${d ? Number(d.fr).toExponential(2) : "—"}</b></div><div><label>Open interest</label><b>${d ? Number(d.oi).toLocaleString() : "—"}</b></div></div>
+    ${d ? "" : `<div class="note">Kraken Futures: ${esc((M.src.kraken_futures || {}).err || "loading…")}</div>`}
+    <h4>Large trades (≥1 BTC)</h4><div class="scroll" style="max-height:150px"><table>${M.large.slice(-15).reverse().map(t => `<tr><td>${F.time(t.t)}</td><td>${t.n}</td><td class="${t.side === "buy" ? "up" : t.side === "sell" ? "down" : ""}">${t.side || "?"}</td><td>${t.q.toFixed(3)}</td><td>${F.usd(t.p)}</td></tr>`).join("") || '<tr><td class="muted">None since the page opened.</td></tr>'}</table></div>`;
+}
+function renderExtra() {
+  const k = M.kalshi, t = now(), cur = k && k.markets.find(m => m.open <= t && t < m.close), last = k && k.markets.filter(m => m.ev != null).sort((a, b) => b.close - a.close)[0];
+  $("extra").innerHTML = `<h3>Kalshi reference (kept separate from exchange prices)</h3>${k ? `<div class="kv"><div><label>Current 15-min target</label><b>${F.usd(+cur?.strike)}</b></div><div><label>Window</label><b>${cur ? F.hm(cur.open) + "–" + F.hm(cur.close) : "—"}</b></div>
+    <div><label>Last settlement value</label><b>${F.usd(+last?.ev)}</b></div><div><label>Result</label><b>${esc(last?.result || "—")}</b></div></div>` : `<div class="empty">Kalshi's API ${esc((M.src.kalshi || {}).err || "loading…")}</div>`}
+    <div class="note">This app scores on the Coinbase price at exactly each 5-minute boundary. Kalshi's 15-minute markets settle differently: on the 60-second average of the CF Benchmarks BRTI index before the close, compared with the same average before the open. Kalshi only serves live BRTI with an API key, which a browser page can't sign safely, so it isn't shown here.</div>`;
+}
+function renderLive() { renderTop(); renderPred(); renderCur(); }
+function renderLiveSlow() { renderPerf(); renderRecent(); renderStrats(); renderInds(); renderBook(); renderFlow(); renderExtra(); drawChart(); }
+
+// --- small SVG charts ---
+function lineSVG(series, {h = 180, ref = null, yf = v => v.toFixed(2)} = {}) {
+  const pts = series.flatMap(s => s.pts); if (!pts.length) return '<div class="empty">No data yet</div>';
+  const W = 640; let lo = Math.min(...pts.map(p => p.v)), hi = Math.max(...pts.map(p => p.v)); if (ref != null) { lo = Math.min(lo, ref); hi = Math.max(hi, ref); } if (hi === lo) { hi++; lo--; }
+  const t0 = Math.min(...pts.map(p => p.t)), t1 = Math.max(...pts.map(p => p.t)), L = 52, X = t => L + (t - t0) / Math.max(1, t1 - t0) * (W - L - 8), Y = v => 6 + (hi - v) / (hi - lo) * (h - 32);
+  return `<svg viewBox="0 0 ${W} ${h}" width="100%" height="${h}" preserveAspectRatio="none">${[lo, (lo + hi) / 2, hi].map(v => `<line x1="${L}" x2="${W - 8}" y1="${Y(v)}" y2="${Y(v)}" stroke="#1c2330"/><text x="2" y="${Y(v) + 4}" fill="#8a94a6" font-size="10">${yf(v)}</text>`).join("")}
+    ${ref != null ? `<line x1="${L}" x2="${W - 8}" y1="${Y(ref)}" y2="${Y(ref)}" stroke="#f0b90b" stroke-dasharray="4 4"/>` : ""}${series.map(s => `<polyline fill="none" stroke="${s.c}" stroke-width="1.5" points="${s.pts.map(p => `${X(p.t).toFixed(1)},${Y(p.v).toFixed(1)}`).join(" ")}"/>`).join("")}
+    <text x="${L}" y="${h - 4}" fill="#8a94a6" font-size="10">${F.dt(t0)}</text><text x="${W - 110}" y="${h - 4}" fill="#8a94a6" font-size="10">${F.dt(t1)}</text></svg>
+    ${series.length > 1 ? `<div class="small muted">${series.map(s => `<span style="margin-right:10px"><i style="display:inline-block;width:10px;height:3px;background:${s.c};vertical-align:middle"></i> ${esc(s.n)}</span>`).join("")}</div>` : ""}`;
+}
+function calSVG(rows) {
+  const d = rows.filter(r => r.n > 0); if (!d.length) return '<div class="empty">No calibration data yet</div>';
+  const W = 320, H = 220, lo = 0.4, hi = 0.75, cl = v => Math.min(hi, Math.max(lo, v)), X = v => 40 + (cl(v) - lo) / (hi - lo) * (W - 50), Y = v => 8 + (hi - cl(v)) / (hi - lo) * (H - 34), mx = Math.max(...d.map(r => r.n));
+  return `<svg width="${W}" height="${H}">${[0.4, 0.5, 0.6, 0.7].map(v => `<line x1="40" x2="${W - 10}" y1="${Y(v)}" y2="${Y(v)}" stroke="#1c2330"/><text x="4" y="${Y(v) + 4}" fill="#8a94a6" font-size="10">${v * 100}%</text><text x="${X(v) - 8}" y="${H - 10}" fill="#8a94a6" font-size="10">${v * 100}%</text>`).join("")}
+    <line x1="${X(lo)}" y1="${Y(lo)}" x2="${X(hi)}" y2="${Y(hi)}" stroke="#5b6577" stroke-dasharray="4 4"/>${d.map(r => `<line x1="${X(r.conf)}" x2="${X(r.conf)}" y1="${Y(r.lo)}" y2="${Y(r.hi)}" stroke="#5aa9ff"/><circle cx="${X(r.conf)}" cy="${Y(r.acc)}" r="${3 + 5 * Math.sqrt(r.n / mx)}" fill="#5aa9ff" fill-opacity=".8"/>`).join("")}</svg>
+    <div class="note">x: stated probability · y: actual accuracy. Dots on the dashed line are well calibrated.</div>`;
+}
+const accRows = (rows, key) => rows.length ? `<table><tr><th>${key}</th><th>n</th><th>Accuracy</th><th>95% CI</th></tr>${rows.map(r => `<tr><td>${esc(r.k)}</td><td>${r.n}</td><td class="${r.lo > 0.5 ? "up" : r.hi < 0.5 ? "down" : ""}">${F.pct(r.acc)}</td><td class="muted">${F.pct(r.lo, 0)}–${F.pct(r.hi, 0)}</td></tr>`).join("")}</table>` : '<div class="empty">No data</div>';
+function groupAcc(items, keyFn) { const m = new Map(); for (const it of items) { const k = keyFn(it); if (k == null) continue; (m.get(k) || m.set(k, []).get(k)).push(it.c); } return [...m.entries()].map(([k, c]) => ({k, ...acc(c)})).sort((a, b) => String(a.k).localeCompare(String(b.k), undefined, {numeric: true})); }
+
+// --- analytics page ---
+let incFlag = false;
+function renderAnalytics() {
+  const all = scored(), sc = incFlag ? all : all.filter(p => p.dataOk), c = sc.map(p => p.correct), el = $("p-Analytics");
+  const integrity = [...Preds.values()].filter(p => p.hash && lockHash(p) !== p.hash).length;
+  let h = `<div class="row" style="justify-content:space-between"><h2>Live performance analytics</h2><div class="row"><label class="small"><input type="checkbox" id="incf" ${incFlag ? "checked" : ""}> include predictions locked with stale or incomplete data</label>
+    <button id="csv">Export CSV</button><button id="bkp">Back up data</button><label class="btn">Restore backup<input type="file" id="rst" accept=".json" style="display:none"></label></div></div>
+    <div class="note">${Preds.size} predictions recorded · ${all.length} scored · ${all.length - all.filter(p => p.dataOk).length} flagged · locked-field integrity check: ${integrity ? `<b class="down">${integrity} records altered</b>` : '<b class="up">all intact</b>'}</div>`;
+  if (!sc.length) { el.innerHTML = h + '<div class="empty">No scored predictions yet.</div>'; bindAnalytics(); return; }
+  const o = acc(c), s = streaks(c), pUp = sc.map(p => p.dir === "UP" ? p.prob : 1 - p.prob), y = sc.map(p => p.actual === "UP" ? 1 : 0), brier = pUp.reduce((a, p, i) => a + (p - y[i]) ** 2, 0) / sc.length;
+  const err = sc.filter(p => fin(p.predClose)).map(p => Math.abs(p.predClose - p.close)), naive = sc.map(p => Math.abs(p.open - p.close)), mean = a => a.reduce((x, z) => x + z, 0) / (a.length || 1);
+  const roll = [], cum = []; let k = 0; sc.forEach((p, i) => { k += p.correct - 0.5; cum.push({t: p.start, v: k}); if (i >= 9) { const a = sc.slice(Math.max(0, i - 49), i + 1); roll.push({t: p.start, v: a.reduce((x, q) => x + q.correct, 0) / a.length}); } });
+  const items = sc.map(p => ({...p, c: p.correct})), stratC = {}; for (const p of sc) for (const [kk, v] of Object.entries(p.callsCorrect || {})) (stratC[kk] = stratC[kk] || []).push(v);
+  const st = Object.entries(stratC).map(([kk, v]) => ({k: kk, ...acc(v)})).sort((a, b) => b.acc - a.acc), hp = holm(Object.fromEntries(st.map(r => [r.k, r.p])));
+  const stat = (t, v, sub, cl = "") => `<div class="stat"><label>${t}</label><b class="${cl}">${v}</b><small>${sub}</small></div>`, cf = a => a.lo > 0.5 ? "up" : a.hi < 0.5 ? "down" : "";
+  const U = acc(sc.filter(p => p.dir === "UP").map(p => p.correct)), D = acc(sc.filter(p => p.dir === "DOWN").map(p => p.correct));
+  h += `<div class="stats">${stat("Overall", F.pct(o.acc), `n=${o.n} · CI ${F.pct(o.lo, 0)}–${F.pct(o.hi, 0)}`, cf(o))}${stat("UP calls", F.pct(U.acc), `n=${U.n}`, cf(U))}${stat("DOWN calls", F.pct(D.acc), `n=${D.n}`, cf(D))}
+    ${stat("p-value vs coin flip", F.p(o.p), "one-sided")}${stat("Brier score", F.n(brier, 4), "coin flip = 0.2500")}${stat("Streak", s.cur >= 0 ? "W" + s.cur : "L" + -s.cur, `best W${s.bw} · worst L${s.bl}`)}
+    ${stat("Close-price error", F.usd(mean(err)), `no-change baseline ${F.usd(mean(naive))}`)}${stat("Actual UP rate", F.pct(mean(y)), "of scored intervals")}</div>
+    <div class="note">Smallest edge this sample can reliably detect: about ±${F.pct(o.mde)}. About 2,500 results are needed to resolve a 2-point edge.</div>
+    <div class="g2"><div class="card"><h3>Rolling accuracy (50)</h3>${lineSVG([{n: "rolling", c: "#5aa9ff", pts: roll}], {ref: 0.5, yf: v => (v * 100).toFixed(0) + "%"})}</div>
+    <div class="card"><h3>Cumulative correct minus 50%</h3>${lineSVG([{n: "excess", c: "#16c784", pts: cum}], {ref: 0, yf: v => v.toFixed(0)})}<div class="note">An edge drifts steadily upward; luck wanders around zero.</div></div></div>
+    <div class="g3"><div class="card"><h3>Calibration</h3>${calSVG(calTable(sc.map(p => p.prob), c))}</div>
+    <div class="card"><h3>By stated confidence</h3>${accRows(groupAcc(items, p => p.prob < 0.52 ? "a <52%" : p.prob < 0.55 ? "b 52–55%" : p.prob < 0.6 ? "c 55–60%" : "d ≥60%"), "Confidence")}</div>
+    <div class="card"><h3>By market regime</h3>${accRows(groupAcc(items, p => p.regime), "Regime")}</div>
+    <div class="card"><h3>By volatility</h3>${accRows(groupAcc(items, p => !fin(p.x && p.x.rv_ratio) ? "unknown" : p.x.rv_ratio < 0.7 ? "low" : p.x.rv_ratio > 1.3 ? "high" : "normal"), "Volatility")}</div>
+    <div class="card"><h3>By hour (your time)</h3><div class="scroll">${accRows(groupAcc(items, p => new Date(p.start * 1000).getHours()), "Hour")}</div></div>
+    <div class="card"><h3>Every strategy, every interval</h3><table><tr><th>Strategy</th><th>n</th><th>Acc</th><th>95% CI</th><th>Holm p</th></tr>${st.map(r => `<tr><td>${lab(r.k)}</td><td>${r.n}</td><td class="${cf(r)}">${F.pct(r.acc)}</td><td class="muted">${F.pct(r.lo, 0)}–${F.pct(r.hi, 0)}</td><td>${F.p(hp[r.k])}</td></tr>`).join("")}</table></div></div>`;
+  el.innerHTML = h; bindAnalytics();
+}
+function download(name, text, type) { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], {type})); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); }
+function bindAnalytics() {
+  $("incf").onchange = e => { incFlag = e.target.checked; renderAnalytics(); };
+  $("csv").onclick = () => { const cols = ["start_local", "start_utc", "strategy", "dir", "actual", "correct", "prob", "open", "close", "predClose", "move", "regime", "support", "resistance", "dataOk", "status", "voidReason", "closeSrc", "lockedAt_utc", "hash"];
+    const q = v => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    const rs = [...Preds.values()].sort((a, b) => a.start - b.start).map(p => ({...p, start_local: new Date(p.start * 1000).toLocaleString(), start_utc: new Date(p.start * 1000).toISOString(), lockedAt_utc: new Date(p.lockedAt * 1000).toISOString()}));
+    download(`btc_predictions_${new Date().toISOString().slice(0, 10)}.csv`, [cols.join(","), ...rs.map(r => cols.map(c => q(r[c])).join(","))].join("\n"), "text/csv"); };
+  $("bkp").onclick = () => download(`btc_predictor_backup_${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({version: 1, preds: [...Preds.values()], settings: S}), "application/json");
+  $("rst").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const d = JSON.parse(await f.text()); const add = (d.preds || []).filter(p => !Preds.has(p.start)); add.forEach(p => Preds.set(p.start, p)); await Store.putMany("preds", add); renderAnalytics(); } catch (x) { $("p-Analytics").insertAdjacentHTML("afterbegin", `<div class="warnbar">Could not read backup: ${esc(x.message)}</div>`); } };
+}
+
+// --- settings page ---
+function renderSettings() {
+  const m = Model, el = $("p-Settings"), cnt = Hist.map.size, first = Math.min(...Hist.map.keys()), last = Math.max(...Hist.map.keys());
+  el.innerHTML = `<h2>Settings</h2><div class="g2"><div class="card"><h3>Prediction timing</h3><div class="form">
+    <label>Lock prediction (seconds before the interval)<input type="number" id="s-lock" min="1" max="60" value="${S.lockOffset}"></label>
+    <label>Preliminary prediction every (seconds)<input type="number" id="s-pre" min="1" max="60" value="${S.prelimEvery}"></label>
+    <label>Official strategy<select id="s-off">${STRATS.map(k => `<option value="${k}" ${k === S.official ? "selected" : ""}>${lab(k)}</option>`).join("")}</select></label>
+    <label>Price history to keep (days)<input type="number" id="s-days" min="3" max="120" value="${S.historyDays}"></label>
+    <label>Mark data stale after (seconds)<input type="number" id="s-stale" min="3" max="120" value="${S.staleAfter}"></label>
+    <label>Start delay (seconds from each 5-minute mark; negative = earlier)<input type="number" id="s-delay" step="0.1" min="-150" max="150" value="${S.delay}"></label>
+    <label class="chk"><input type="checkbox" id="s-strict" ${S.strict ? "checked" : ""}> Strict features: ignore the minute in progress</label></div>
+    <div class="row"><button class="primary" id="s-save">Save</button><button id="s-train">Retrain now</button><button id="s-hist">Download history now</button><span id="s-msg" class="small muted"></span></div>
+    <div class="note">Scoring: UP if the last Coinbase trade at or before (end mark + delay) is at or above the last trade at or before (start mark + delay), using exchange timestamps. The lock happens ${S.lockOffset}s before (start mark + delay). Changing the delay applies to new predictions only; locked ones keep the delay they were locked with.</div></div>
+    <div class="card"><h3>Calibrate the start delay from a reference price</h3>
+    <div class="form"><label>Interval mark (your time)<input type="time" id="c-time" step="60" value="${(d => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`)(new Date(curStart(now()) * 1000))}"></label>
+    <label>Reference opening price you saw<input type="number" id="c-price" step="0.01" placeholder="e.g. 51866.28"></label></div>
+    <div class="row"><button id="c-find">Find when Coinbase was at that price</button></div><div id="c-out"></div>
+    <h4>Saved samples</h4><div id="c-samples"></div></div>
+    <div class="card"><h3>Model</h3>${!m ? `<div class="empty">Not trained yet (${esc(Status.train.msg || Status.train.state)}).</div>` : `<div class="kv"><div><label>Trained</label><b>${F.dt(m.trainedAt)}</b></div><div><label>Intervals used</label><b>${m.n}</b></div><div><label>Data</label><b>${F.day(m.range[0])}–${F.day(m.range[1])}</b></div><div><label>Features</label><b>${m.cols.length}</b></div></div>
+    <h4>Out-of-sample accuracy (walk-forward, last 30 days)</h4><table><tr><th>Strategy</th><th>n</th><th>Acc</th><th>95% CI</th><th>Ensemble weight</th></tr>${STRATS.map(k => { const a = m.oos30[k]; return a ? `<tr><td>${lab(k)}</td><td>${a.n}</td><td class="${a.lo > 0.5 ? "up" : ""}">${F.pct(a.acc)}</td><td class="muted">${F.pct(a.lo)}–${F.pct(a.hi)}</td><td>${m.weights[k] && m.weights[k].w > 0 ? (m.weights[k].w * 100).toFixed(2) : ""}</td></tr>` : ""; }).join("")}</table>`}</div>
+    <div class="card"><h3>Stored data</h3><div class="kv"><div><label>1-minute candles</label><b>${cnt.toLocaleString()}</b></div><div><label>Range</label><b>${cnt ? F.day(first) + "–" + F.day(last) : "—"}</b></div><div><label>History source</label><b>${esc(histSource || "—")}</b></div><div><label>Storage</label><b>${Store.ok ? "IndexedDB (this browser)" : "memory only"}</b></div></div>
+    <div class="note">Data lives in this browser for this file. Use Analytics → Back up data to keep a copy. Order-book and sub-minute data are never back-filled or simulated.</div></div>
+    <div class="card"><h3>Data sources</h3><table><tr><th>Source</th><th>Status</th><th>Last msg</th><th>Reconnects</th><th>Last error</th></tr>${Object.entries(M.src).map(([n, s]) => `<tr><td>${n}</td><td class="${s.connected ? "up" : "down"}">${s.connected ? "connected" : "down"}</td><td>${s.last ? Math.round(Date.now() / 1000 - s.last) + "s ago" : "—"}</td><td>${s.reconnects}</td><td class="small muted">${esc(s.err || "")}</td></tr>`).join("")}</table></div></div>`;
+  $("s-save").onclick = async () => { S.lockOffset = Math.min(60, Math.max(1, +$("s-lock").value)); S.prelimEvery = Math.min(60, Math.max(1, +$("s-pre").value)); S.official = $("s-off").value;
+    S.historyDays = Math.min(120, Math.max(3, +$("s-days").value)); S.staleAfter = Math.min(120, Math.max(3, +$("s-stale").value)); const st = $("s-strict").checked;
+    const dl = Math.round(Math.min(150, Math.max(-150, +$("s-delay").value || 0)) * 10) / 10, ch = st !== S.strict || dl !== S.delay; S.strict = st; S.delay = dl;
+    await Store.kvSet("settings", {...S}); $("s-msg").textContent = "Saved." + (ch ? " Retraining for the new timing…" : ""); if (ch) { prelim = null; train(); } };
+  $("c-find").onclick = calibrate; renderSamples();
+  $("s-train").onclick = () => { train(); $("s-msg").textContent = "Training started."; };
+  $("s-hist").onclick = () => { history(S.historyDays); $("s-msg").textContent = "Downloading…"; };
+}
+
+// --- start-delay calibration ---
+async function secPrices(lo, hi) { // per-second last Coinbase price: stored history + this session
+  const m = new Map(); try { (await Store.range("secs", lo, hi)).forEach(r => m.set(r.t, r.p)); } catch (e) {}
+  for (const b of M.sec1) if (b.t >= lo && b.t <= hi) m.set(b.t, b.c);
+  return [...m.entries()].sort((a, b) => a[0] - b[0]);
+}
+async function calibrate() {
+  const out = $("c-out"), P = +$("c-price").value, [hh, mm] = ($("c-time").value || "").split(":").map(Number);
+  if (!fin(P) || !fin(hh)) { out.innerHTML = '<div class="note down">Enter the interval time and the reference price.</div>'; return; }
+  const d = new Date(now() * 1000); d.setHours(hh, mm, 0, 0); if (d / 1000 > now()) d.setDate(d.getDate() - 1); const B = d / 1000, W = 180;
+  const trs = M.cbTrades.length && M.cbTrades[0].t <= B - W ? M.cbTrades.filter(x => Math.abs(x.t - B) <= W).map(x => [x.t, x.p]) : null;
+  const pts = trs && trs.length > 10 ? trs : await secPrices(B - W, B + W), src = trs && trs.length > 10 ? "individual trades" : "per-second prices";
+  if (pts.length < 10) { // fall back to 1-minute candles: which minutes traded through that price
+    const mins = []; for (let t = B - W - 60; t <= B + W; t += 60) { const c = Hist.map.get(t); if (c && c.l <= P && P <= c.h) mins.push(t); }
+    out.innerHTML = `<div class="note">No second-by-second prices were recorded around ${F.time(B)} (this page records them only while it's open).${mins.length ? ` 1-minute candles show Coinbase traded through ${F.usd(P)} during: ${mins.map(t => F.time(t) + "–" + F.time(t + 60)).join(", ")}. That is too coarse to set a delay.` : ""}</div>`; return; }
+  const cr = []; for (let i = 1; i < pts.length; i++) { const [t1, p1] = pts[i - 1], [t2, p2] = pts[i];
+    if (p2 === P) cr.push(t2); else if ((p1 - P) * (p2 - P) < 0) cr.push(t2); } // first print at/through the price
+  const uniq = [...new Set(cr.map(t => Math.round(t * 1000) / 1000))].map(t => ({t, off: t - B})).sort((a, b) => Math.abs(a.off) - Math.abs(b.off)).slice(0, 6);
+  const near = pts.reduce((m, x) => Math.abs(x[1] - P) < Math.abs(m[1] - P) ? x : m);
+  out.innerHTML = uniq.length ? `<div class="note">Coinbase (${src}) reached ${F.usd(P)} at these times near ${F.time(B)}. The closest to the mark is the likeliest match:</div>
+    <table><tr><th>Time</th><th>Offset</th><th></th></tr>${uniq.map(u => `<tr><td>${new Date(u.t * 1000).toLocaleTimeString([], {hour12: false})}.${String(Math.round((u.t % 1) * 1000)).padStart(3, "0")}</td><td>${F.sg(u.off, 1)} s</td>
+    <td><button data-off="${u.off.toFixed(1)}" data-b="${B}" data-p="${P}">Save sample</button></td></tr>`).join("")}</table>`
+    : `<div class="note">Coinbase never traded at ${F.usd(P)} within ±3 minutes of ${F.time(B)}. Closest was ${F.usd(near[1])} at ${F.time(near[0])} (${F.sg(near[0] - B, 1)} s).</div>`;
+  out.querySelectorAll("button[data-off]").forEach(b => b.onclick = async () => { const sm = await Store.kvGet("calib", []); sm.push({b: +b.dataset.b, p: +b.dataset.p, off: +b.dataset.off}); await Store.kvSet("calib", sm); renderSamples(); });
+}
+async function renderSamples() {
+  const sm = await Store.kvGet("calib", []), el = $("c-samples"); if (!el) return;
+  if (!sm.length) { el.innerHTML = '<div class="note">None yet. One sample can be a coincidence, since BTC often passes the same price several times; 5+ samples with similar offsets make a reliable delay.</div>'; return; }
+  const med = median(sm.map(x => x.off));
+  el.innerHTML = `<table><tr><th>Interval</th><th>Reference</th><th>Offset</th><th></th></tr>${sm.map((x, i) => `<tr><td>${F.dt(x.b)}</td><td>${F.usd(x.p)}</td><td>${F.sg(x.off, 1)} s</td><td><button data-del="${i}">Remove</button></td></tr>`).join("")}</table>
+    <div class="row" style="margin-top:8px"><b>Median offset: ${F.sg(med, 1)} s</b> <span class="small muted">(spread ${F.n(Math.max(...sm.map(x => x.off)) - Math.min(...sm.map(x => x.off)), 1)} s over ${sm.length} sample${sm.length > 1 ? "s" : ""})</span>
+    <button class="primary" id="c-apply">Use ${F.sg(med, 1)} s as the start delay</button></div>`;
+  el.querySelectorAll("button[data-del]").forEach(b => b.onclick = async () => { sm.splice(+b.dataset.del, 1); await Store.kvSet("calib", sm); renderSamples(); });
+  $("c-apply").onclick = async () => { S.delay = Math.round(med * 10) / 10; await Store.kvSet("settings", {...S}); prelim = null; train(); renderSettings(); };
+}
+
+// --- backtest page ---
+const COLORS = ["#5aa9ff", "#16c784", "#f0b90b", "#ea3943", "#b37feb", "#36cfc9", "#ff9c6e", "#95de64", "#ffd666", "#adc6ff", "#ff85c0"];
+const dstr = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+$("bt-start").value = dstr(new Date(Date.now() - 14 * 864e5)); $("bt-end").value = dstr(new Date());
+let btSel = "ensemble", btRes = null;
+$("bt-run").onclick = async () => {
+  const s = Date.parse($("bt-start").value + "T00:00:00Z") / 1000, e = Date.parse($("bt-end").value + "T00:00:00Z") / 1000 + 86400, warm = +$("bt-warm").value * 86400, win = +$("bt-win").value, strict = $("bt-strict").checked;
+  if (!(e > s)) return; $("bt-run").disabled = true; const pg = $("bt-prog"); pg.style.display = "";
+  const prog = (p, m) => { pg.firstElementChild.style.width = (p * 100) + "%"; pg.lastElementChild.textContent = `${m} ${Math.round(p * 100)}%`; };
+  try {
+    const days = Math.ceil((now() - (s - warm)) / 86400) + 1; const h = await Hist.ensure(days, (p, m) => prog(p * 0.3, m));
+    const end = Math.min(e, Math.floor(now() / 60) * 60), C = grid(Hist.range(s - warm - 86400, end + 600));
+    if (!C) throw new Error("No price history available" + (h.error ? ": " + h.error : ""));
+    const f = features(C), R = rows(C, f, strict).filter(r => r.y != null);
+    const W = await walkForward(R, {windowDays: win, progress: (p, m) => prog(0.3 + 0.6 * p, m)});
+    btRes = summarize(R, W, s, e, strict, h.error); btRes.flow = R.filter(r => r.t >= s && r.t < e && fin(r.x.flow_imb_5)).length;
+    prog(1, "done"); renderBT();
+  } catch (x) { $("bt-out").innerHTML = `<div class="warnbar">${esc(x.message)}</div>`; }
+  $("bt-run").disabled = false; setTimeout(() => pg.style.display = "none", 1500);
+};
+function summarize(R, W, s, e, strict, histErr) {
+  const idx = R.map((r, i) => i).filter(i => R[i].t >= s && R[i].t < e && i >= W.minTrain), res = {}, ps = {};
+  for (const st of STRATS) {
+    const ii = idx.filter(i => fin(W.sc[i][st])); if (!ii.length) continue;
+    const c = ii.map(i => (W.sc[i][st] >= 0 ? 1 : 0) === R[i].y ? 1 : 0), a = acc(c); ps[st] = a.p;
+    const act = ii.map((i, j) => Math.abs(W.sc[i][st]) > 1e-5 ? c[j] : null).filter(x => x != null);
+    const weeks = new Map(); ii.forEach((i, j) => { const w = Math.floor(R[i].t / 604800); (weeks.get(w) || weeks.set(w, []).get(w)).push(c[j]); });
+    const wk = [...weeks.entries()].filter(([, v]) => v.length >= 100).map(([w, v]) => ({k: F.day(w * 604800), ...acc(v)}));
+    const days = new Map(); ii.forEach((i, j) => { const d = Math.floor(R[i].t / 86400); (days.get(d) || days.set(d, []).get(d)).push(c[j]); });
+    let cum = 0; const cumPts = ii.map((i, j) => (cum += c[j] - 0.5, {t: R[i].t, v: cum})).filter((x, j, arr) => j % Math.max(1, Math.floor(arr.length / 300)) === 0);
+    const prob = ii.map(i => W.prob[i][st]), pUp = ii.map((i, j) => W.sc[i][st] >= 0 ? prob[j] : 1 - prob[j]);
+    res[st] = {a, active: acc(act), cov: act.length / ii.length, up: acc(ii.map((i, j) => W.sc[i][st] >= 0 ? c[j] : null).filter(x => x != null)), down: acc(ii.map((i, j) => W.sc[i][st] < 0 ? c[j] : null).filter(x => x != null)),
+      shareUp: ii.filter(i => W.sc[i][st] >= 0).length / ii.length, weeks: wk, weeksAbove: wk.length ? wk.filter(w => w.acc > 0.5).length / wk.length : null,
+      daily: [...days.entries()].map(([d, v]) => ({t: d * 86400, v: v.reduce((x, z) => x + z, 0) / v.length})), cum: cumPts, cal: calTable(prob, c),
+      brier: pUp.reduce((x, p, j) => x + (p - R[ii[j]].y) ** 2, 0) / ii.length,
+      byReg: groupAcc(ii.map((i, j) => ({r: regime(R[i]), c: c[j]})), q => q.r), byVol: groupAcc(ii.map((i, j) => ({v: R[i].x.rv_ratio, c: c[j]})), q => !fin(q.v) ? "unknown" : q.v < 0.7 ? "low" : q.v > 1.3 ? "high" : "normal"),
+      byHour: groupAcc(ii.map((i, j) => ({h: new Date(R[i].t * 1000).getUTCHours(), c: c[j]})), q => q.h)};
+  }
+  const hp = holm(ps);
+  for (const [st, r] of Object.entries(res)) { r.holm = hp[st]; const okW = (r.weeksAbove || 0) >= 0.6 && r.weeks.length >= 3;
+    r.verdict = r.a.n < 1000 ? `inconclusive: only ${r.a.n} intervals (about 1,000+ needed to detect a 4-point edge)` : (r.holm < 0.05 && r.a.lo > 0.5 && okW) ? "beats a coin flip (significant after correction, consistent across weeks)"
+      : r.holm < 0.05 ? "significant overall but not consistent week to week: treat with caution" : r.a.hi < 0.5 ? "significantly worse than a coin flip" : "no evidence of an edge over a coin flip"; }
+  // univariate indicator tests: direction learned on the first 60%, accuracy measured on the last 40%
+  const L = R.filter(r => r.t < e), cut = Math.floor(L.length * 0.6), tr = L.slice(0, cut), te = L.slice(cut), ft = [];
+  if (L.length > 2000) { for (const k of W.cols) { const xs = tr.filter(r => fin(r.x[k])).map(r => r.x[k]); if (xs.length < 500) continue; const med = median(xs);
+      const ab = tr.filter(r => r.x[k] > med), be = tr.filter(r => fin(r.x[k]) && r.x[k] <= med), dir = (ab.reduce((a, r) => a + r.y, 0) / ab.length) >= (be.reduce((a, r) => a + r.y, 0) / be.length) ? 1 : -1;
+      const cc = te.filter(r => fin(r.x[k])).map(r => ((dir === 1 ? r.x[k] > med : r.x[k] <= med) ? 1 : 0) === r.y ? 1 : 0); ft.push({k, dir, ...acc(cc)}); }
+    const hh = holm(Object.fromEntries(ft.map(r => [r.k, r.p]))); ft.forEach(r => r.holm = hh[r.k]); ft.sort((a, b) => b.acc - a.acc); }
+  const yv = idx.map(i => R[i].y), up = acc(yv);
+  return {res, ft, n: idx.length, first: idx.length ? R[idx[0]].t : null, last: idx.length ? R[idx[idx.length - 1]].t : null, upRate: up, strict, histErr, cols: W.cols.length, wHist: W.wHist.slice(-30)};
+}
+function renderBT() {
+  const B = btRes; if (!B) return; const st = Object.entries(B.res).sort((a, b) => b[1].a.acc - a[1].a.acc), s = B.res[btSel] || st[0][1], cf = a => a.lo > 0.5 ? "up" : a.hi < 0.5 ? "down" : "";
+  if (!B.res[btSel]) btSel = st[0][0];
+  const stat = (t, v, sub) => `<div class="stat"><label>${t}</label><b>${v}</b><small>${sub}</small></div>`;
+  $("bt-out").innerHTML = `${B.histErr ? `<div class="warnbar">Some history could not be downloaded: ${esc(B.histErr)}</div>` : ""}
+    <div class="stats">${stat("Test intervals", B.n.toLocaleString(), `${F.dt(B.first)} → ${F.dt(B.last)}`)}${stat("Actual UP rate", F.pct(B.upRate.acc), `CI ${F.pct(B.upRate.lo)}–${F.pct(B.upRate.hi)}`)}${stat("Order-flow coverage", F.pct(B.flow / Math.max(1, B.n), 0), "live-recorded minutes only")}${stat("Features", B.cols, B.strict ? "strict mode" : "uses the final minute")}</div>
+    <div class="card"><h3>Strategy comparison <span class="muted">click a row</span></h3><div class="scroll tall"><table><tr><th>Strategy</th><th>n</th><th>Accuracy</th><th>95% CI</th><th>p vs 50%</th><th>Holm p</th><th>Weeks >50%</th><th>Brier</th><th>Active acc (coverage)</th><th>Verdict</th></tr>
+    ${st.map(([k, r]) => `<tr class="click ${k === btSel ? "sel" : ""}" data-k="${k}"><td>${lab(k)}</td><td>${r.a.n}</td><td class="${cf(r.a)}"><b>${F.pct(r.a.acc, 2)}</b></td><td class="muted">${F.pct(r.a.lo)}–${F.pct(r.a.hi)}</td><td>${F.p(r.a.p)}</td><td>${F.p(r.holm)}</td>
+      <td>${r.weeksAbove == null ? "—" : `${F.pct(r.weeksAbove, 0)} of ${r.weeks.length}`}</td><td>${F.n(r.brier, 4)}</td><td>${F.pct(r.active.acc)} (${F.pct(r.cov, 0)})</td><td style="font-family:inherit;color:#b8c1d1">${r.verdict}</td></tr>`).join("")}</table></div></div>
+    <div class="card"><h3>Cumulative correct minus 50% (out-of-sample)</h3>${lineSVG(st.map(([k, r], i) => ({n: lab(k), c: COLORS[i % COLORS.length], pts: r.cum})), {h: 240, ref: 0, yf: v => v.toFixed(0)})}
+      <div class="note">A coin flip typically wanders about ±${Math.round(Math.sqrt(B.n) / 2)} from zero over ${B.n} intervals.</div></div>
+    <h3 style="color:var(--txt);text-transform:none;font-size:14px;margin-top:6px">${lab(btSel)}: ${esc(DESC[btSel] || "")}</h3>
+    <div class="stats">${stat("UP calls", F.pct(s.up.acc), `n=${s.up.n} (${F.pct(s.shareUp, 0)} of calls)`)}${stat("DOWN calls", F.pct(s.down.acc), `n=${s.down.n}`)}${stat("Min. detectable edge", "±" + F.pct(s.a.mde), "at this sample size")}</div>
+    <div class="g3"><div class="card"><h3>Calibration (walk-forward)</h3>${calSVG(s.cal)}</div><div class="card"><h3>By regime</h3>${accRows(s.byReg, "Regime")}</div><div class="card"><h3>By volatility</h3>${accRows(s.byVol, "Volatility")}</div>
+      <div class="card"><h3>Daily accuracy</h3>${lineSVG([{n: "daily", c: "#5aa9ff", pts: s.daily}], {ref: 0.5, yf: v => (v * 100).toFixed(0) + "%"})}</div><div class="card"><h3>Weekly blocks</h3>${accRows(s.weeks, "Week of")}</div>
+      <div class="card"><h3>By hour (UTC)</h3><div class="scroll">${accRows(s.byHour, "Hour")}</div></div></div>
+    ${B.ft.length ? `<div class="card"><h3>Does each indicator carry information? (direction learned on the first 60%, tested on the last 40%)</h3><div class="scroll tall"><table><tr><th>Feature</th><th>Learned direction</th><th>Test n</th><th>Test accuracy</th><th>95% CI</th><th>Holm p</th></tr>
+      ${B.ft.map(r => `<tr><td>${r.k}</td><td class="muted">${r.dir === 1 ? "higher → UP" : "higher → DOWN"}</td><td>${r.n}</td><td class="${r.holm < 0.05 ? "up" : ""}">${F.pct(r.acc, 2)}</td><td class="muted">${F.pct(r.lo)}–${F.pct(r.hi)}</td><td>${F.p(r.holm)}</td></tr>`).join("")}</table></div>
+      <div class="note">Green only when significant after correcting for testing every indicator at once.</div></div>` : ""}
+    <div class="card"><h3>Read before trusting any number above</h3><ul class="ex"><li>Every figure is out-of-sample: each day was predicted by models trained only on earlier days.</li>
+      <li>Many strategies are compared at once, so p-values are Holm-adjusted. An unadjusted p below 0.05 among 11 strategies is expected by chance.</li>
+      <li>Boundary prices come from Coinbase 1-minute candle closes, which equal the last trade at or before each minute mark, the rule used live.${S.delay % 60 ? ` Your ${F.sg(S.delay, 1)} s start delay is not on a minute mark, so backtests use the minute mark just before it (${F.sg(aMin(0) , 0)} s); live scoring uses the exact second.` : ""}</li>
+      ${B.strict ? "" : "<li>Features use the full minute before each boundary; live predictions lock a few seconds earlier. Tick Strict to remove that small advantage.</li>"}
+      <li>Order-book and taker-flow data exist only for minutes this page recorded live, so the order-flow strategy mostly runs on its fallback in historical tests.</li>
+      <li>Past out-of-sample accuracy does not guarantee future accuracy; markets drift.</li></ul></div>`;
+  $("bt-out").querySelectorAll("tr.click").forEach(tr => tr.onclick = () => { btSel = tr.dataset.k; renderBT(); });
+}
+
+// ======================================================================
+// boot
+// ======================================================================
+async function history(days) {
+  Status.hist = {state: "running", p: 0, msg: "Downloading 1-minute price history"};
+  const r = await Hist.ensure(days, (p, m) => { Status.hist.p = p; Status.hist.msg = m; });
+  Status.hist = r.error ? {state: "failed", err: r.error} : {state: "done"};
+  return r;
+}
+window.__btc = {Preds, Status, M, S, get Model() { return Model; }, get prelim() { return prelim; }}; // for inspection from the browser console
+(async () => {
+  renderNav(); setTab(tab);
+  await Store.open();
+  Object.assign(S, await Store.kvGet("settings", {}));
+  await Hist.load();
+  (await Store.all("preds")).forEach(p => Preds.set(p.start, p));
+  Model = await Store.kvGet("model", null);
+  startFeeds(); pollExtras(); setInterval(pollExtras, 30000);
+  let lastSec = 0;
+  setInterval(() => { const cut = Math.floor(now()) - 1, add = M.sec1.filter(b => b.t > lastSec && b.t < cut).map(b => ({t: b.t, p: b.c})); if (add.length) { lastSec = add[add.length - 1].t; Store.putMany("secs", add).catch(() => {}); } }, 10000);
+  setInterval(() => Store.prune("secs", Math.floor(now()) - 3 * 86400).catch(() => {}), 3600000);
+  setInterval(loop, 250); setInterval(renderLive, 500); setInterval(() => { if (tab === "Live") renderLiveSlow(); }, 2000); renderLiveSlow();
+  addEventListener("resize", () => drawChart());
+  await history(S.historyDays);
+  await recover(); setInterval(async () => { await Hist.ensure(1); await recover(); }, 5 * 60000);
+  if (!Model || now() - Model.trainedAt > 20 * 3600 || Model.strict !== S.strict || (Model.delay || 0) !== S.delay) await train();
+  setInterval(() => { if (Model && now() - Model.trainedAt > 24 * 3600) train(); }, 3600000);
+})();
+}
+</script>
+</body>
+</html>
