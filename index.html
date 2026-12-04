@@ -178,13 +178,13 @@ function calTable(prob, corr) { const E = [0.5, 0.52, 0.54, 0.56, 0.58, 0.6, 0.6
 // storage (IndexedDB, with in-memory fallback)
 // ======================================================================
 const Store = {
-  db: null, mem: {candles: new Map(), preds: new Map(), kv: new Map(), secs: new Map(), lines: new Map()}, ok: false, err: null,
+  db: null, mem: {candles: new Map(), preds: new Map(), kv: new Map(), secs: new Map(), lines: new Map(), paths: new Map()}, ok: false, err: null,
   async open() {
     try {
-      this.db = await new Promise((res, rej) => { const r = indexedDB.open("btc5m", 3);
+      this.db = await new Promise((res, rej) => { const r = indexedDB.open("btc5m", 4);
         r.onupgradeneeded = () => { const d = r.result, have = [...d.objectStoreNames];
           if (!have.includes("candles")) d.createObjectStore("candles", {keyPath: "t"}); if (!have.includes("preds")) d.createObjectStore("preds", {keyPath: "start"});
-          if (!have.includes("kv")) d.createObjectStore("kv"); if (!have.includes("secs")) d.createObjectStore("secs", {keyPath: "t"}); if (!have.includes("lines")) d.createObjectStore("lines", {keyPath: "t"}); };
+          if (!have.includes("kv")) d.createObjectStore("kv"); if (!have.includes("secs")) d.createObjectStore("secs", {keyPath: "t"}); if (!have.includes("lines")) d.createObjectStore("lines", {keyPath: "t"}); if (!have.includes("paths")) d.createObjectStore("paths", {keyPath: "t"}); };
         r.onblocked = () => { $("warn").innerHTML = '<div class="warnbar">⚠ Another tab still has the older version of this app open. Close that tab and this page will start automatically.</div>'; };
         r.onsuccess = () => { r.result.onversionchange = () => r.result.close(); res(r.result); }; r.onerror = () => rej(r.error); });
       this.ok = true;
@@ -267,7 +267,7 @@ const Cloud = {
     this.st.private = j.private; this.st.state = "ok"; this.st.err = null;
   },
   mark(store, rows) { if (this.applying) return; if (store === "preds") rows.forEach(r => this.dirtyDays.add(dayKey(r.start))); if (store === "lines") rows.forEach(r => this.dirtyLineDays.add(dayKey(r.t))); },
-  markKv(k) { if (this.applying) return; if (k === "model") this.modelDirty = true; if (k === "settings" || k === "calib") { this.settingsDirty = true; Store.kvSet("settingsAt", Date.now()); } },
+  markKv(k) { if (this.applying) return; if (k === "model") this.modelDirty = true; if (k === "liveOnline") this.settingsDirty = true; if (k === "settings" || k === "calib") { this.settingsDirty = true; Store.kvSet("settingsAt", Date.now()); } },
   async pull(full = false) {
     if (!this.on()) return;
     const list = await this.api("contents/preds") || [];
@@ -288,6 +288,7 @@ const Cloud = {
       const m = await this.get("model/latest.json");
       if (m && m.json.model && (!Model || m.json.model.trainedAt > Model.trainedAt)) { Model = m.json.model; await Store.kvSet("model", Model); }
       const st = await this.get("settings.json"), localAt = await Store.kvGet("settingsAt", 0);
+      if (st && st.json.liveOnline && st.json.liveOnline.rounds > OL.rounds) { OL.load(st.json.liveOnline); await Store.kvSet("liveOnline", OL.state()); }
       if (st && st.json.updatedAt > localAt) { Object.assign(S, st.json.settings || {}); await Store.kvSet("settings", {...S}); await Store.kvSet("calib", st.json.calib || []); await Store.kvSet("settingsAt", st.json.updatedAt); }
       else if (!st) this.settingsDirty = true;
     } finally { this.applying = false; }
@@ -325,7 +326,7 @@ const Cloud = {
     }
     if (this.settingsDirty) {
       await this.get("settings.json");
-      await this.put("settings.json", {version: 1, updatedAt: await Store.kvGet("settingsAt", Date.now()), settings: {...S}, calib: await Store.kvGet("calib", [])}, "settings");
+      await this.put("settings.json", {version: 1, updatedAt: await Store.kvGet("settingsAt", Date.now()), settings: {...S}, calib: await Store.kvGet("calib", []), liveOnline: OL.state()}, "settings");
       this.settingsDirty = false;
     }
     if (!(await this.api("contents/README.md"))) await this.put("README.md", DATA_README, "readme").catch(() => {});
@@ -735,6 +736,79 @@ function lineView(t) { // what the dashboard shows for round t
   if (r.estL || r.est) return {value: r.estL || r.est, status: live ? LS.EST : LS.STALE, r, learned: !!r.estL};
   return {value: null, status: !live && M.idx.length ? LS.STALE : LS.NA, r};
 }
+
+// ======================================================================
+// Second-by-second Over/Under model
+// Baseline: P(expiration value > line), where the expiration value is the AVERAGE of the index over the
+// last 60 s. With per-second volatility s (price units):
+//   more than 60 s left (T):  EV ~ now + N(0, s^2 (T-60) + s^2*60/3)
+//   inside the last minute:   EV = (k*avg_so_far + sum of m remaining prints)/60, var = s^2 m(m+1)(2m+1)/6/3600
+// Moderately fat tails: half normal, half Student-t (4 degrees of freedom) with the same variance.
+// Learning: logistic correction on top of the baseline (starts exactly at the baseline), updated online after
+// every settled round from its second-by-second path; scored prequentially (each round is predicted before
+// it is learned from).
+// ======================================================================
+const t4cdf = x => { const u = x * x / 4; return 0.5 + 0.375 * (x / Math.sqrt(1 + u)) * (1 - (x * x / 12) / (1 + u)); };
+const clampP = p => Math.min(0.999, Math.max(0.001, p));
+function sigmaSec(tail, sig1m) { // per-second volatility in bps: recent per-second returns blended with 15-min candle volatility
+  let vS = null; if (tail.length >= 11) { const r = []; for (let i = 1; i < tail.length; i++) if (fin(tail[i]) && fin(tail[i - 1])) r.push(Math.log(tail[i] / tail[i - 1]) * 1e4);
+    if (r.length >= 10) { const m = r.reduce((a, b) => a + b, 0) / r.length; vS = r.reduce((a, b) => a + (b - m) ** 2, 0) / (r.length - 1); } }
+  const vL = fin(sig1m) && sig1m > 0 ? sig1m * sig1m / 60 : null;
+  const v = vS != null && vL != null ? 0.5 * vS + 0.5 * vL : (vS ?? vL ?? 1); return {sig: Math.sqrt(Math.max(v, 1e-4)), short: vS != null ? Math.sqrt(vS) : null, long: vL != null ? Math.sqrt(vL) : null};
+}
+function ouBase(line, ref, T, sigBps, k, Ak) { // returns {p, pOld}: new averaging-aware fat-tailed baseline, and the old point-price normal one
+  const sp = sigBps * 1e-4 * ref; let mean = ref, v;
+  if (T > 60) v = sp * sp * (T - 60) + sp * sp * 20;
+  else { const m = Math.max(0, Math.round(T)), kk = 60 - m; mean = kk > 0 && fin(Ak) ? (kk * Ak + m * ref) / 60 : ref; v = sp * sp * m * (m + 1) * (2 * m + 1) / 6 / 3600; }
+  const pOld = clampP(Phi((ref - line) / (sp * Math.sqrt(Math.max(T, 1))))), sd = Math.sqrt(Math.max(v, 0));
+  const z = sd < 1e-9 ? 0 : (mean - line) / sd, p = sd < 1e-9 ? (mean > line ? 0.999 : 0.001) : clampP(0.5 * Phi(z) + 0.5 * t4cdf(Math.SQRT2 * z)); // half normal, half fat-tailed
+  return {p, pOld, mean, sd};
+}
+const OU_F = ["lz", "lzT", "mom10", "mom30", "volr", "dz"], OU_W0 = [1, 0, 0, 0, 0, 0];
+function ouFeatures(base, ref, line, T, sig, p10, p30) {
+  const lz = Math.log(base.p / (1 - base.p)), sp = sig.sig * 1e-4 * ref, c = v => Math.max(-5, Math.min(5, fin(v) ? v : 0));
+  return [lz, lz * T / 300, c(fin(p10) ? Math.log(ref / p10) * 1e4 / (sig.sig * Math.sqrt(10)) : 0), c(fin(p30) ? Math.log(ref / p30) * 1e4 / (sig.sig * Math.sqrt(30)) : 0),
+    c(sig.short && sig.long ? Math.log(sig.short / sig.long) : 0), c((ref - line) / (sp * Math.sqrt(Math.max(T, 1))))];
+}
+const OL = {
+  w: [...OU_W0], b: 0, n: 0, rounds: 0, lr: 0.005, lam: 0.002,
+  buckets: [{k: "4–5 min left", lo: 240, hi: 301}, {k: "2–4 min", lo: 120, hi: 240}, {k: "1–2 min", lo: 60, hi: 120}, {k: "10–60 s", lo: 10, hi: 60}, {k: "last 10 s", lo: 0, hi: 10}].map(b => ({...b, n: 0, bm: 0, bb: 0, bo: 0, am: 0, ab: 0, ao: 0})),
+  pred(x) { let s = this.b; for (let i = 0; i < x.length; i++) s += this.w[i] * x[i]; return clampP(1 / (1 + Math.exp(-s))); },
+  // one settled round: path = index at each second of the round (300 values), line and expiration value as strings
+  learnRound(path, line, ev, sig1m) {
+    const L = +line, y = toCents(ev) > toCents(line) ? 1 : 0;
+    for (let i = 5; i <= 295; i += 5) {
+      const ref = path[i]; if (!fin(ref)) continue; const T = 299 - i;
+      let Ak = null, k = 0; if (T < 60) { const w = path.slice(240, i + 1).filter(fin); k = w.length; Ak = k ? w.reduce((a, b) => a + b, 0) / k : null; }
+      const sig = sigmaSec(path.slice(Math.max(0, i - 120), i + 1), sig1m), base = ouBase(L, ref, T, sig.sig, k, Ak), x = ouFeatures(base, ref, L, T, sig, path[i - 10], path[i - 30]);
+      const pm = this.pred(x), bk = this.buckets.find(b => T >= b.lo && T < b.hi);
+      if (bk) { bk.n++; bk.bm += (pm - y) ** 2; bk.bb += (base.p - y) ** 2; bk.bo += (base.pOld - y) ** 2; bk.am += (pm > 0.5) === !!y; bk.ab += (base.p > 0.5) === !!y; bk.ao += (base.pOld > 0.5) === !!y; }
+      const e = pm - y; for (let j = 0; j < x.length; j++) this.w[j] -= this.lr * (e * x[j] + this.lam * (this.w[j] - OU_W0[j])); this.b -= this.lr * (e + this.lam * this.b); this.n++;
+    }
+    this.rounds++;
+  },
+  state() { return {w: this.w, b: this.b, n: this.n, rounds: this.rounds, buckets: this.buckets}; },
+  load(st) { if (st && st.w && st.w.length === OU_W0.length) Object.assign(this, {w: st.w, b: st.b, n: st.n, rounds: st.rounds, buckets: st.buckets || this.buckets}); },
+};
+// live P(Over) for round rt against line value L
+function ouLive(rt, L, refOverride) {
+  const t = now(), ix = idxNow(); if (!ix || !fin(L)) return null;
+  const ref = fin(refOverride) ? refOverride : ix.v, T = Math.max(0, rt + 300 - t), sec = Math.floor(t);
+  const tail = M.idx.filter(x => x.s > sec - 120 && x.s <= sec).map(x => x.v);
+  let k = 0, Ak = null; if (T < 60) { const w = M.idx.filter(x => x.s >= rt + 240 && x.s <= sec).map(x => x.v); k = w.length; Ak = k ? w.reduce((a, b) => a + b, 0) / k : null; }
+  const sig = sigmaSec(tail, prelim && !prelim.err ? prelim.x.rv15 : null), base = ouBase(L, ref, T, sig.sig, k, Ak);
+  const a10 = sampleAt(sec - 10), a30 = sampleAt(sec - 30), x = ouFeatures(base, ref, L, T, sig, a10 && a10.v, a30 && a30.v);
+  return {p: OL.rounds >= 1 ? OL.pred(x) : base.p, p0: base.p, pOld: base.pOld, mean: base.mean, sd: base.sd, sig: sig.sig, T};
+}
+async function ouProcess(rt) { // after a round settles: store its path, then score-and-learn once
+  const r = Lines.get(rt); if (!r || r.olDone) return;
+  const path = []; let got = 0; for (let s = rt; s < rt + 300; s++) { const x = sampleAt(s); path.push(x ? Math.round(x.v * 100) / 100 : null); if (x) got++; }
+  if (got < 240) { r.olDone = "skipped: incomplete path"; await saveLine(r); return; }
+  await Store.putMany("paths", [{t: rt, p: path, sig1m: r.sig1m ?? null}]);
+  const line = r.obs ?? r.estL ?? r.est, ev = r.ev ?? r.evEst; if (!line || !ev) return;
+  OL.learnRound(path, line, ev, r.sig1m); r.olDone = true; await saveLine(r); await Store.kvSet("liveOnline", OL.state());
+}
+
 async function lineTick() {
   idxTick();
   const t = now(), cs = lineStart(t);
@@ -748,6 +822,8 @@ async function lineTick() {
     if (!r.estL && LL.m && LL.m.adopted && t >= rt + Math.max(4, LL.m.off + 2)) { const v = LL.estimate(rt); if (fin(v)) { r.estL = roundStr(v); r.estLOff = LL.m.off; r.estLAt = t; ch = true; } }
     if (!r.evEst && t >= r.end + 2) { const a = idxAvg(r.end - 60, r.end); if (a) { r.evEst = roundStr(a.v); r.evEstN = a.n; ch = true; } }
     if (ch && r.evEst) setTimeout(() => rescoreLine(rt), 3000);
+    if (r.sig1m == null && t >= rt && prelim && !prelim.err && fin(prelim.x.rv15)) { r.sig1m = prelim.x.rv15; ch = true; }
+    if (r.evEst && !r.olDone && t >= r.end + 3) await ouProcess(rt);
     if (OCR.worker && OCR.rects.line && t >= rt && t < rt + 300 && !r.tracked) { r.tracked = 1; ch = true; } // screen reading ran during this round
     if (ch) await saveLine(r);
   }
@@ -1005,10 +1081,10 @@ async function lockAtLine(start, lv) {
   let rec;
   if (p.err || !fin(ref)) rec = {start, end: start + 300, lockedAt: t, strategy: "line", dir: "NONE", prob: 0.5, status: "void", voidReason: p.err || "no live reference price"};
   else {
-    const sm = liveSample(+lv.value, ref, Math.max(1, start + 300 - t) / 60, p.x), mdl = Model && Model.live, pOver = mdl ? predLogit(mdl.logit, sm) : sm.p0;
+    const ou = ouLive(start, +lv.value, ref), mdl = OL.rounds >= 1, pOver = ou ? ou.p : 0.5;
     rec = {start, end: start + 300, lockedAt: t, strategy: "line", dir: pOver > 0.5 ? "UP" : "DOWN", prob: Math.max(pOver, 1 - pOver), predClose: p.predClose, priceAtLock: p.price,
       regime: p.regime, support: p.support, resistance: p.resistance, dataOk: p.dataOk, age: p.age, calls: Object.fromEntries(Object.entries(p.calls).map(([k, c]) => [k, {d: c.d, p: c.p}])),
-      x: p.x, ex: [`Locked when the line was set: ${F.usd(+lv.value)} (${lv.status}), reference ${F.usd(ref)} (${F.sg(ref - +lv.value)}), ${F.n((start + 300 - t), 0)} s left. ${mdl ? "Live model" : "Random-walk baseline"} P(Over) ${F.pct(pOver, 0)}.`, ...p.ex], status: "locked"};
+      x: p.x, ex: [`Locked when the line was set: ${F.usd(+lv.value)} (${lv.status}), reference ${F.usd(ref)} (${F.sg(ref - +lv.value)}), ${F.n((start + 300 - t), 0)} s left. ${mdl ? "Learned second-by-second model" : "Averaging-aware baseline"} P(Over) ${F.pct(pOver, 0)}.`, ...p.ex], status: "locked"};
     Object.assign(rec, {lineAtLock: lv.value, lineSrcAtLock: lv.status, refAtLock: ref, pOverAtLock: pOver});
   }
   Object.assign(rec, {lockMode: "line", lockLag: t - start, delay: S.delay, aOpen: anc(start), aClose: anc(start + 300)});
@@ -1279,7 +1355,7 @@ function renderLine() {
   const t = now(), rt = lineStart(t), lv = lineView(rt), ix0 = idxNow(), lref = LL.live(), ix = ix0 && fin(lref) ? {...ix0, v: lref} : ix0, r = lv.r, left = rt + 300 - t;
   const line = lv.value != null ? +lv.value : null, diff = line != null && ix ? ix.v - line : null;
   const lastMin = left <= 60, avg = lastMin ? idxAvg(rt + 240, Math.floor(t) + 1) : null;
-  let pOver = null; if (line != null && ix && prelim && !prelim.err) { const sm = liveSample(line, ix.v, Math.max(left, 1) / 60, prelim.x); const mdl = Model && Model.live; pOver = mdl ? predLogit(mdl.logit, sm) : sm.p0; }
+  const ou = line != null && ix ? ouLive(rt, line, ix.v) : null, pOver = ou ? ou.p : null;
   const src = lv.status === LS.OCR ? "your Underdog window (screen reading)" : lv.status === LS.MAN ? "entered by you" : lv.status === LS.EST || lv.status === LS.STALE ? `median of ${ix ? ix.n : 0} constituent-exchange mid prices (${ix ? ix.used.join(", ") : "none live"})` : "none";
   $("uline").innerHTML = `<h3>Underdog Over/Under line <span class="muted">round ${F.hm(rt)}–${F.hm(rt + 300)} CT</span></h3>
     <div class="row" style="justify-content:space-between"><span class="price" style="color:#cfa8ff">${line != null ? F.usd(line) : "—"}</span>${badge(lv.status)}</div>
@@ -1287,7 +1363,7 @@ function renderLine() {
       <div><label>vs line</label><b class="${cls(diff)}">${diff == null ? "—" : `${F.sg(diff)} (${F.sg(diff / line * 100, 3)}%)`}</b></div>
       <div><label>Expires in</label><b>${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")}</b></div>
       <div><label>${lastMin ? "Est. expiration value (60s avg so far)" : "Est. expiration value"}</label><b>${lastMin ? F.usd(avg && avg.v) : F.usd(ix && ix.v)} <span class="small muted">ESTIMATED</span></b></div>
-      <div><label>P(Over)</label><b class="${pOver == null ? "" : pOver > 0.5 ? "up" : "down"}">${F.pct(pOver, 0)}</b></div>
+      <div><label>P(Over)</label><b class="${pOver == null ? "" : pOver > 0.5 ? "up" : "down"}">${F.pct(pOver, 0)}</b>${ou ? ` <span class="small muted">baseline ${F.pct(ou.p0, 0)}</span>` : ""}</div>
       <div><label>Last update</label><b>${r.obsAt ? F.time(r.obsAt) : r.estAt ? F.time(r.estAt) : "—"}</b></div></div>
     <div class="note">Source: ${esc(src)}${r.latency != null ? ` · detected ${F.n(r.latency, 1)} s after round start` : ""}${r.obs && r.est ? ` · index estimate ${F.usd(+r.est)} (${F.sg(+r.obs - +r.est)} vs line)` : ""}.
     ${lv.status === LS.EST || lv.status === LS.STALE ? "Not the official line: no public Underdog or Nadex feed exposes it. Use the Underdog tab to read it from your screen or type it in." : ""}
@@ -1494,7 +1570,7 @@ function renderUnderdog(full) {
         <label>Official expiration value (optional, from Underdog Track)<input id="man-ev" placeholder="e.g. 91240.12" inputmode="decimal"></label></div>
         <div class="row"><button class="primary" id="man-save">Save</button><span id="man-msg" class="small muted"></span></div>
         <div class="note">Entering a line for a round that screen reading already filled counts as a correction in the validation report.</div></div>
-      <div class="card" id="ud-val"></div><div class="card" id="ud-learn"></div></div>
+      <div class="card" id="ud-val"></div><div class="card" id="ud-learn"></div><div class="card" id="ud-ou"></div></div>
       <div class="card"><h3>Round log <button id="ud-csv" style="margin-left:auto">Export CSV</button></h3><div class="scroll tall" id="ud-log"></div>
         <div class="note">Research predictions (Coinbase start→end) stay separate. Over/Under results here are marked verified only when both the line and the official expiration value come from Underdog (screen or entry); otherwise they're estimates.</div></div>`;
     $("ocr-start").onclick = async () => { await OCR.start(); renderUnderdog(true); };
@@ -1518,6 +1594,14 @@ function renderUnderdog(full) {
   const st = $("ocr-state"); if (st) st.innerHTML = `${OCR.err ? `<span class="down">${esc(OCR.err)}</span><br>` : ""}Status: ${OCR.active() ? (OCR.worker ? (OCR.rects.line ? '<span class="up">reading</span>' : "drag a box around the line") : "loading text recognition…") : "not sharing"}
     · last read: <b>${esc(OCR.lastText || "—")}</b> (confidence ${F.n(OCR.lastConf, 0)})${OCR.cd ? ` · countdown read: ${esc(OCR.cd.text)}` : ""}
     <ul class="ex">${OCR.log.slice(0, 6).map(l => `<li>${F.time(l.t)}: ${esc(l.msg)}</li>`).join("")}</ul>`;
+  const ouEl = $("ud-ou");
+  if (ouEl) { const B = OL.buckets, tot = B.reduce((a, b) => a + b.n, 0);
+    ouEl.innerHTML = `<h3>Second-by-second Over/Under model</h3>
+      <div class="kv"><div><label>Rounds learned from</label><b>${OL.rounds}</b></div><div><label>Second-level samples</label><b>${OL.n.toLocaleString()}</b></div></div>
+      <table style="margin-top:8px"><tr><th>Time left</th><th>n</th><th>Old method</th><th>New baseline</th><th>Learned</th></tr>${B.map(b => b.n ? `<tr><td>${b.k}</td><td>${b.n}</td>
+        <td>${F.n(b.bo / b.n, 3)} <span class="muted">${F.pct(b.ao / b.n, 0)}</span></td><td class="${b.bb < b.bo ? "up" : ""}">${F.n(b.bb / b.n, 3)} <span class="muted">${F.pct(b.ab / b.n, 0)}</span></td>
+        <td class="${b.bm < b.bb ? "up" : ""}">${F.n(b.bm / b.n, 3)} <span class="muted">${F.pct(b.am / b.n, 0)}</span></td></tr>` : "").join("") || '<tr><td colspan="5" class="muted">No settled rounds yet</td></tr>'}</table>
+      <div class="note">Brier score (lower is better) with accuracy in grey, measured on each round <b>before</b> the model learned from it. "Old method" ignores the 60-second averaging and fat tails; "new baseline" includes them; "learned" adds the online correction (momentum, volatility shifts) on top.${tot ? "" : " Fills in after the first settled round."}</div>`; }
   const lm = LL.m || LL.fit(), le = $("ud-learn");
   if (le) { const best = (lm.byOff || []).filter(b => b.n).sort((a, b) => a.mae - b.mae)[0], c = lm.cross, co = clockOffset();
     const pros = [...Lines.values()].filter(r => r.obs && r.estL), pe = pros.map(r => Math.abs(+r.obs - +r.estL)), pex = pros.filter(r => toCents(r.obs) === toCents(r.estL)).length;
@@ -1689,13 +1773,14 @@ async function history(days) {
   Status.hist = r.error ? {state: "failed", err: r.error} : {state: "done"};
   return r;
 }
-window.__btc = {Preds, Status, M, S, Cloud, livePred, Lines, OCR, idxNow, lineView, LL, saveLine, get Model() { return Model; }, get prelim() { return prelim; }}; // for inspection from the browser console
+window.__btc = {Preds, Status, M, S, Cloud, livePred, Lines, OCR, idxNow, lineView, LL, saveLine, OL, ouBase, ouLive, get Model() { return Model; }, get prelim() { return prelim; }}; // for inspection from the browser console
 (async () => {
   renderNav(); setTab(tab);
   await Store.open();
   Object.assign(S, await Store.kvGet("settings", {}));
   await Hist.load();
   (await Store.all("preds")).forEach(p => Preds.set(p.start, p));
+  OL.load(await Store.kvGet("liveOnline", null));
   (await Store.all("lines")).forEach(r => Lines.set(r.t, r)); LL.fit(); OCR.rects = await Store.kvGet("ocrRects", {line: null, cd: null});
   Model = await Store.kvGet("model", null);
   await Cloud.init();
