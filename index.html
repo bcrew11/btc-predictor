@@ -304,7 +304,7 @@ const Cloud = {
       const st = await this.get("settings.json"), localAt = await Store.kvGet("settingsAt", 0);
       if (st && st.json.liveOnline && st.json.liveOnline.rounds > OL.rounds) { OL.load(st.json.liveOnline); await Store.kvSet("liveOnline", OL.state()); }
       if (st && st.json.blend && st.json.blend.rounds > BL.rounds) { BL.load(st.json.blend); await Store.kvSet("blend", BL.state()); }
-      if (st && st.json.paper && (st.json.paper.updatedAt || 0) > PT.updatedAt) { PT.load(st.json.paper); await Store.kvSet("paper", PT.state()); }
+      if (st && st.json.paper && (st.json.paper.updatedAt || 0) > PT.updatedAt) { PT.load(st.json.paper); await Store.kvSet("paper", PT.state()); if (tab === "Paper" && !($("p-Paper").contains(document.activeElement) && document.activeElement.tagName === "INPUT")) renderPaper(true); }
       if (st && st.json.updatedAt > localAt) { Object.assign(S, st.json.settings || {}); await Store.kvSet("settings", {...S}); await Store.kvSet("calib", st.json.calib || []); await Store.kvSet("settingsAt", st.json.updatedAt); }
       else if (!st) this.settingsDirty = true;
     } finally { this.applying = false; }
@@ -2199,7 +2199,7 @@ window.__btc = {PT, tradeGate, oddsClean, oddsLocked, BL, projTick, projScore, m
   await Hist.load();
   (await Store.all("preds")).forEach(p => Preds.set(p.start, p));
   OL.load(await Store.kvGet("liveOnline", null)); BL.load(await Store.kvGet("blend", null)); PT.load(await Store.kvGet("paper", null));
-  (await Store.all("lines")).forEach(r => Lines.set(r.t, r)); LL.fit(); PT.calBackfill(); OCR.rects = {line: null, cd: null, price: null, over: null, under: null, ...(await Store.kvGet("ocrRects", {}))}; OCR.fmt = await Store.kvGet("oddsFmt", "auto");
+  (await Store.all("lines")).forEach(r => Lines.set(r.t, r)); LL.fit(); PT.calBackfill(); if (tab === "Paper") renderPaper(true); // the tab may have drawn before the saved rules loaded OCR.rects = {line: null, cd: null, price: null, over: null, under: null, ...(await Store.kvGet("ocrRects", {}))}; OCR.fmt = await Store.kvGet("oddsFmt", "auto");
   Model = await Store.kvGet("model", null);
   await Cloud.init();
   startFeeds(); pollExtras(); setInterval(pollExtras, 30000);
