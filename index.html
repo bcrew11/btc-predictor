@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BTC 5-Minute Direction Lab</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Cpath d='M18 30 L30 12 L42 30 Z' fill='%2316c784'/%3E%3Cpath d='M22 36 L34 54 L46 36 Z' fill='%23ea3943'/%3E%3C/svg%3E">
+<title>BCBOT</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Cline x1='32' y1='9' x2='32' y2='17' stroke='%238a94a6' stroke-width='3' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='8' r='4' fill='%23f0b90b'/%3E%3Crect x='6' y='27' width='6' height='13' rx='2.5' fill='%238a94a6'/%3E%3Crect x='52' y='27' width='6' height='13' rx='2.5' fill='%238a94a6'/%3E%3Crect x='11' y='17' width='42' height='34' rx='10' fill='%23d8dee9'/%3E%3Ccircle cx='23' cy='31' r='5.5' fill='%2316c784'/%3E%3Ccircle cx='41' cy='31' r='5.5' fill='%23ea3943'/%3E%3Crect x='23' y='41' width='18' height='4' rx='2' fill='%230b0e14'/%3E%3C/svg%3E">
 <style>
 :root{--bg:#0b0e14;--panel:#121722;--panel2:#171d2a;--line:#222a39;--txt:#d8dee9;--muted:#8a94a6;--up:#16c784;--down:#ea3943;--accent:#5aa9ff;--gold:#f0b90b;--mono:"SF Mono",ui-monospace,Menlo,monospace;color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
@@ -73,6 +73,15 @@ input,select{background:var(--bg);color:var(--txt);border:1px solid var(--line);
 #ocr-wrap{position:relative;width:100%;max-width:900px}#ocr-vid{display:block;width:100%;border:1px solid var(--line);border-radius:6px;background:#000}#ocr-ovl{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:none}#ocr-empty{padding:30px 16px;color:var(--muted);border:1px dashed var(--line);border-radius:6px}
 #odds th,#odds td{padding:4px 3px}#odds th{font-size:9.5px}
 .lockb{background:rgba(240,185,11,.16);color:var(--gold);border-radius:4px;padding:1px 6px;font-size:11px;font-weight:600;white-space:nowrap;letter-spacing:.02em}
+/* cards whose content stretches to the row height (the tallest card in the row sets it) */
+#recent{container-type:inline-size}@container (max-width:390px){.c-close{display:none}}@container (max-width:300px){.c-prob{display:none}}@container (max-width:262px){#recent th,#recent td{padding:4px 2px}}
+#recent th,#recent td{padding:4px 4px;white-space:nowrap}#recent td{font-size:11px}#recent .pill{white-space:nowrap;padding:2px 6px}
+@media(max-width:800px){#recent>.grow{min-height:360px}}
+.fillcard{display:flex;flex-direction:column}.fillcard>.grow{flex:1 1 0;min-height:170px}.fillcard>.grow.scroll{max-height:none}
+/* thin dark scrollbars that match the theme */
+*{scrollbar-width:thin;scrollbar-color:#2c3547 transparent}
+::-webkit-scrollbar{width:9px;height:9px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-corner{background:transparent}
+::-webkit-scrollbar-thumb{background:#2c3547;border-radius:9px;border:2px solid transparent;background-clip:padding-box}::-webkit-scrollbar-thumb:hover{background:#3d4a63;background-clip:padding-box;border:2px solid transparent}
 .trail{display:flex;gap:2px;margin-top:8px;height:8px}.trail i{flex:1;border-radius:1px}
 svg text{font-family:var(--mono)}
 </style>
@@ -80,7 +89,7 @@ svg text{font-family:var(--mono)}
 <body>
 <div class="app">
 <header>
-  <div><b>₿ 5-Minute Direction Lab</b> <span class="muted small">research tool · no trading</span></div>
+  <div><svg width="18" height="18" style="vertical-align:-3px;margin-right:6px" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0b0e14"/><line x1="32" y1="9" x2="32" y2="17" stroke="#8a94a6" stroke-width="3" stroke-linecap="round"/><circle cx="32" cy="8" r="4" fill="#f0b90b"/><rect x="6" y="27" width="6" height="13" rx="2.5" fill="#8a94a6"/><rect x="52" y="27" width="6" height="13" rx="2.5" fill="#8a94a6"/><rect x="11" y="17" width="42" height="34" rx="10" fill="#d8dee9"/><circle cx="23" cy="31" r="5.5" fill="#16c784"/><circle cx="41" cy="31" r="5.5" fill="#ea3943"/><rect x="23" y="41" width="18" height="4" rx="2" fill="#0b0e14"/></svg><b style="letter-spacing:.06em">BCBOT</b> <span class="muted small">research tool · no trading</span></div>
   <nav id="nav"></nav>
   <div id="clock" class="small muted"></div>
 </header>
@@ -90,9 +99,9 @@ svg text{font-family:var(--mono)}
   <div id="warn"></div>
   <div class="gmain">
     <div class="left ga"><div class="card"><div class="tf" id="tfs"></div><div id="chartbox"><canvas id="chart"></canvas></div></div></div>
-    <div class="left gb"><div class="g3"><div class="card" id="pred"></div><div class="card" id="perf"></div><div class="card" id="recent"></div></div>
+    <div class="left gb"><div class="g3"><div class="card" id="pred"></div><div class="card fillcard" id="perf"></div><div class="card fillcard" id="recent"></div></div>
       <div class="g3 g3w"><div class="card" id="strats"></div><div class="card" id="inds"></div><div class="card" id="book"></div></div>
-      <div class="g2"><div class="card" id="flow"></div><div class="card" id="extra"></div></div></div>
+      <div class="card" id="flow"></div></div>
     <div class="side"><div class="card" id="proj" style="display:none;border-color:#f0b90b"></div><div class="card" id="odds" style="display:none;border-color:#16c784"></div><div class="card" id="uline" style="border-color:#6d4bb5"></div><div class="card" id="cur"></div><div class="card" id="quick"></div><div class="card" id="cd"></div></div>
   </div>
 </section>
@@ -222,7 +231,7 @@ function mergeLine(a, b) { // union of fields; a manual line beats a screen-read
   const rk = x => x.obsSrc === "OCR" && x.obs ? 2 : x.obs ? 1 : 0; if (rk(b) > rk(a)) Object.assign(r, {obs: b.obs, obsSrc: b.obsSrc, obsAt: b.obsAt, latency: b.latency, ocrConf: b.ocrConf});
   if (b.manualLine && (b.manualAt || 0) >= (a.manualAt || 0)) Object.assign(r, {manualLine: b.manualLine, manualAt: b.manualAt});
   if (b.ev && (!a.ev || (b.evAt || 0) > (a.evAt || 0))) Object.assign(r, {ev: b.ev, evAt: b.evAt}); return r; }
-const DATA_README = `# BTC 5-Minute Direction Lab: data
+const DATA_README = `# BCBOT (BTC 5-minute lab): data
 
 Written automatically by the app (https://bcrew11.github.io/btc-predictor/). Plain JSON, so a future app or database can import it directly.
 
@@ -368,7 +377,7 @@ const curStart = t => Math.floor((t - S.delay) / 300) * 300;
 // ======================================================================
 const M = {
   src: {}, trades: [], cbTrades: [], large: [], books: {coinbase: {b: new Map(), a: new Map(), t: 0}, kraken: {b: new Map(), a: new Map(), t: 0}},
-  cur1m: null, sec1: [], clockOffsets: [], deriv: null, kalshi: null,
+  cur1m: null, sec1: [], clockOffsets: [], deriv: null,
 };
 function srcState(n) { return M.src[n] || (M.src[n] = {connected: false, last: 0, err: null, reconnects: 0, price: null, bid: null, ask: null, msgs: 0}); }
 function now() { return Date.now() / 1000 - clockOffset(); }
@@ -467,7 +476,7 @@ function startFeeds() {
 }
 
 // ======================================================================
-// REST: history, derivatives, Kalshi (each optional; CORS permitting)
+// REST: history, derivatives (each optional; CORS permitting)
 // ======================================================================
 async function getJSON(url, tries = 3) {
   let delay = 800, last;
@@ -514,12 +523,6 @@ async function pollExtras() {
   try { const d = await getJSON("https://futures.kraken.com/derivatives/api/v3/tickers/PF_XBTUSD", 1); const t = d.ticker || (d.tickers || [])[0];
     M.deriv = {fr: t.fundingRate, oi: t.openInterest, mark: t.markPrice, ts: now()}; srcState("kraken_futures").connected = true; srcState("kraken_futures").last = Date.now() / 1000; }
   catch (e) { srcState("kraken_futures").err = e.message; }
-  for (const base of ["https://api.elections.kalshi.com/trade-api/v2", "https://external-api.kalshi.com/trade-api/v2"]) {
-    try { const d = await getJSON(`${base}/markets?series_ticker=KXBTC15M&limit=8`, 1); M.kalshi = {ts: now(), markets: (d.markets || []).map(m => ({ticker: m.ticker,
-      open: Date.parse(m.open_time) / 1000, close: Date.parse(m.close_time) / 1000, strike: m.floor_strike ?? (/\$?([\d,]+\.\d+)/.exec(m.yes_sub_title || "") || [])[1]?.replace(/,/g, ""),
-      ev: m.expiration_value, result: m.result, status: m.status}))}; srcState("kalshi").connected = true; srcState("kalshi").last = Date.now() / 1000; srcState("kalshi").err = null; break; }
-    catch (e) { srcState("kalshi").err = e.message; }
-  }
 }
 
 // ======================================================================
@@ -1472,7 +1475,7 @@ function renderTop() {
   const cb = M.src.coinbase, p = cb && fresh("coinbase") ? cb.price : null, comp = composite();
   $("px").textContent = F.usd(p); $("px").className = "price";
   $("pxsub").textContent = comp ? `composite of fresh feeds ${F.usd(comp)}` : "";
-  $("srcs").innerHTML = ["coinbase", "coinbase_book", "kraken", "bitstamp", "gemini", "cryptocom", "binance_us", "kraken_futures", "kalshi"].map(n => { const s = M.src[n]; const ok = !s ? null : ["kraken_futures", "kalshi"].includes(n) ? s.connected && !s.err : fresh(n);
+  $("srcs").innerHTML = ["coinbase", "coinbase_book", "kraken", "bitstamp", "gemini", "cryptocom", "binance_us"].map(n => { const s = M.src[n]; const ok = !s ? null : fresh(n);
     return `<span title="${esc(s && s.err || "")}">${dot(ok)}${n}</span>`; }).join("");
   const w = [];
   if (!fresh("coinbase")) w.push(cb && cb.last ? `Coinbase feed silent for ${Math.round(Date.now() / 1000 - cb.last)}s: predictions locked now will be flagged and boundary prices may come from candles.` : `Connecting to Coinbase… ${esc(cb && cb.err || "")}`);
@@ -1536,12 +1539,18 @@ function renderPerf() {
   $("perf").innerHTML = `<h3>Live performance <span class="muted">${sc.length} scored</span></h3>${sc.some(p => p.lockMode === "line") ? '<div class="note" style="margin-top:-6px">Calls locked at the line are scored on Over/Under; "estimated" results firm up when you enter the closing value.</div>' : ""}
     <div class="row" style="gap:16px;margin-bottom:8px"><div class="price">${F.pct(o.acc)}</div><div class="small muted">95% CI ${F.pct(o.lo)}–${F.pct(o.hi)}<br>p vs 50%: ${F.p(o.p)}</div><div class="price ${s.cur >= 0 ? "up" : "down"}" style="margin-left:auto;font-size:22px">${s.cur >= 0 ? "W" + s.cur : "L" + -s.cur}</div></div>
     <table><tr><th>Last</th><th>n</th><th>Accuracy</th><th>95% CI</th></tr>${[10, 25, 50, 100, 500].map(k => { const a = acc(c.slice(-k)); return `<tr><td>${k}</td><td>${a.n}</td><td class="${a.acc > 0.5 ? "up" : a.acc < 0.5 ? "down" : ""}">${F.pct(a.acc)}</td><td class="muted">${F.pct(a.lo, 0)}–${F.pct(a.hi, 0)}</td></tr>`; }).join("")}</table>
-    ${o.n < 400 ? `<div class="note">With ${o.n} results the 95% interval is about ±${(98 / Math.sqrt(o.n)).toFixed(0)} points: too wide to separate skill from luck.</div>` : ""}`;
+    ${o.n < 400 ? `<div class="note">With ${o.n} results the 95% interval is about ±${(98 / Math.sqrt(o.n)).toFixed(0)} points: too wide to separate skill from luck.</div>` : ""}
+    <h4 style="margin-top:14px">Accuracy over time</h4><div class="grow" id="perf-chart"></div>`;
+  const box = $("perf-chart"), cc = c.map(v => v ? 1 : 0); if (!box || cc.length < 2) { if (box) box.innerHTML = '<div class="empty">The chart starts after two scored calls.</div>'; return; }
+  let hit = 0; const cum = cc.map((v, i) => ({t: i + 1, v: 100 * (hit += v) / (i + 1)})), W = Math.min(10, cc.length);
+  const roll = cc.map((v, i) => i + 1 < W ? null : {t: i + 1, v: 100 * cc.slice(i + 1 - W, i + 1).reduce((a, b) => a + b, 0) / W}).filter(Boolean);
+  box.innerHTML = lineSVG([{c: "#5aa9ff", n: "all calls so far", pts: cum}, {c: "#f0b90b", n: `last ${W} calls`, pts: roll}],
+    {h: Math.max(120, box.clientHeight - 24), w: Math.max(260, box.clientWidth), ref: 50, yf: v => v.toFixed(0) + "%", xf: v => `call ${v}`});
 }
 function renderRecent() { // line-mode rounds are called and scored on Over/Under against the Underdog line
-  const r = [...Preds.values()].sort((a, b) => b.start - a.start).slice(0, 25), ln = p => p.lockMode === "line";
+  const r = [...Preds.values()].sort((a, b) => b.start - a.start).slice(0, 100), ln = p => p.lockMode === "line";
   const call = p => p.dir === "NONE" ? "—" : ln(p) ? (p.dir === "UP" ? "OVER" : "UNDER") : p.dir, res = p => ln(p) ? (p.ou || "pending line") : p.actual;
-  $("recent").innerHTML = `<h3>Recent predictions</h3><div class="scroll"><table><tr><th>Interval</th><th>Call</th><th>Prob</th><th>Line / open</th><th>Close</th><th>Result</th></tr>${r.map(p => `<tr><td>${F.hm(p.start)}</td><td class="${p.dir === "UP" ? "up" : p.dir === "DOWN" ? "down" : ""}">${call(p)}</td><td>${F.pct(p.prob)}</td><td>${F.n(ln(p) && p.lineAtLock != null ? +p.lineAtLock : p.open)}</td><td>${F.n(p.close)}</td>
+  $("recent").innerHTML = `<h3>Recent predictions</h3><div class="scroll grow"><table><tr><th>Interval</th><th>Call</th><th class="c-prob">Prob</th><th>Line / open</th><th class="c-close">Close</th><th>Result</th></tr>${r.map(p => `<tr><td>${F.hm(p.start)}</td><td class="${p.dir === "UP" ? "up" : p.dir === "DOWN" ? "down" : ""}">${call(p)}</td><td class="c-prob">${F.pct(p.prob)}</td><td>${F.n(ln(p) && p.lineAtLock != null ? +p.lineAtLock : p.open)}</td><td class="c-close">${F.n(p.close)}</td>
     <td>${p.status === "scored" ? (p.correct == null ? `<span class="muted">${esc(res(p))}</span>` : `<span class="pill ${p.correct ? "up-bg" : "down-bg"}">${p.correct ? "✓" : "✗"} ${esc(res(p))}</span>`) : `<span class="muted" title="${esc(p.voidReason || "")}">${p.status}</span>`}</td></tr>`).join("")}</table></div>`;
 }
 function renderStrats() {
@@ -1573,12 +1582,6 @@ function renderFlow() {
     <div><label>Funding (Kraken perp)</label><b>${d ? Number(d.fr).toExponential(2) : "—"}</b></div><div><label>Open interest</label><b>${d ? Number(d.oi).toLocaleString() : "—"}</b></div></div>
     ${d ? "" : `<div class="note">Kraken Futures: ${esc((M.src.kraken_futures || {}).err || "loading…")}</div>`}
     <h4>Large trades (≥1 BTC)</h4><div class="scroll" style="max-height:150px"><table>${M.large.slice(-15).reverse().map(t => `<tr><td>${F.time(t.t)}</td><td>${t.n}</td><td class="${t.side === "buy" ? "up" : t.side === "sell" ? "down" : ""}">${t.side || "?"}</td><td>${t.q.toFixed(3)}</td><td>${F.usd(t.p)}</td></tr>`).join("") || '<tr><td class="muted">None since the page opened.</td></tr>'}</table></div>`;
-}
-function renderExtra() {
-  const k = M.kalshi, t = now(), cur = k && k.markets.find(m => m.open <= t && t < m.close), last = k && k.markets.filter(m => m.ev != null).sort((a, b) => b.close - a.close)[0];
-  $("extra").innerHTML = `<h3>Kalshi reference (kept separate from exchange prices)</h3>${k ? `<div class="kv"><div><label>Current 15-min target</label><b>${F.usd(+cur?.strike)}</b></div><div><label>Window</label><b>${cur ? F.hm(cur.open) + "–" + F.hm(cur.close) : "—"}</b></div>
-    <div><label>Last settlement value</label><b>${F.usd(+last?.ev)}</b></div><div><label>Result</label><b>${esc(last?.result || "—")}</b></div></div>` : `<div class="empty">Kalshi's API ${esc((M.src.kalshi || {}).err || "loading…")}</div>`}
-    <div class="note">This app scores on the Coinbase price at exactly each 5-minute boundary. Kalshi's 15-minute markets settle differently: on the 60-second average of the CF Benchmarks BRTI index before the close, compared with the same average before the open. Kalshi only serves live BRTI with an API key, which a browser page can't sign safely, so it isn't shown here.</div>`;
 }
 const badge = st => `<span class="badge ${st.startsWith("VERIFIED") ? "b-ok" : st.startsWith("ESTIMATED") ? "b-est" : st.startsWith("OCR") ? "b-ocr" : st.startsWith("MANUAL") ? "b-man" : "b-bad"}">${st}</span>`;
 function renderLine() {
@@ -1743,7 +1746,7 @@ function keepScroll(fn) { // re-rendered panels keep the user's scroll position 
   const saved = []; document.querySelectorAll(".page.on .scroll, .page.on .tall").forEach(e => { if (!e.scrollTop && !e.scrollLeft) return; const c = e.closest("[id]"); if (c) saved.push([c.id, [...c.querySelectorAll(".scroll, .tall")].indexOf(e), e.scrollTop, e.scrollLeft]); });
   try { fn(); } finally { for (const [id, i, top, left] of saved) { const e = $(id) && $(id).querySelectorAll(".scroll, .tall")[i]; if (e) { e.scrollTop = top; e.scrollLeft = left; } } } }
 function renderLive() { renderProj(); renderOdds(); renderTop(); renderLine(); renderPred(); renderCur(); renderQuick(); }
-function renderLiveSlow() { renderPerf(); renderRecent(); renderStrats(); renderInds(); renderBook(); renderFlow(); renderExtra(); drawChart(); }
+function renderLiveSlow() { renderPerf(); renderRecent(); renderStrats(); renderInds(); renderBook(); renderFlow(); drawChart(); }
 
 // --- small SVG charts ---
 function lineSVG(series, {h = 180, ref = null, yf = v => v.toFixed(2), xf = F.dt, w = 640} = {}) {
