@@ -72,6 +72,7 @@ input,select{background:var(--bg);color:var(--txt);border:1px solid var(--line);
 .b-ok{background:rgba(22,199,132,.18);color:var(--up)}.b-est{background:rgba(240,185,11,.18);color:var(--gold)}.b-ocr{background:rgba(90,169,255,.18);color:var(--accent)}.b-man{background:rgba(179,127,235,.2);color:#cfa8ff}.b-bad{background:rgba(234,57,67,.18);color:var(--down)}
 #ocr-wrap{position:relative;width:100%;max-width:900px}#ocr-vid{display:block;width:100%;border:1px solid var(--line);border-radius:6px;background:#000}#ocr-ovl{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:none}#ocr-empty{padding:30px 16px;color:var(--muted);border:1px dashed var(--line);border-radius:6px}
 #odds th,#odds td{padding:4px 3px}#odds th{font-size:9.5px}
+.lockb{background:rgba(240,185,11,.16);color:var(--gold);border-radius:4px;padding:1px 6px;font-size:11px;font-weight:600;white-space:nowrap;letter-spacing:.02em}
 .trail{display:flex;gap:2px;margin-top:8px;height:8px}.trail i{flex:1;border-radius:1px}
 svg text{font-family:var(--mono)}
 </style>
@@ -1707,10 +1708,11 @@ function renderOdds() {
   const t = now(), rt = lineStart(t), lv = lineView(rt), rp = refPrice(), ou = lv.value != null && rp ? ouLive(rt, +lv.value, rp.v) : null;
   const O = OCR.odds.over, U = OCR.odds.under, fresh = q => q && t - q.at < oddsStale(), fO = fresh(O), fU = fresh(U);
   const nv = fO && fU ? O.impl + U.impl : null, pm = {over: ou ? ou.p : null, under: ou ? 1 - ou.p : null};
+  const lk = sd => !!(OCR.rects[sd] && OCR.oddsLock && OCR.oddsLock[sd] && t - OCR.oddsLock[sd].at < Math.max(3, oddsStale())); // box shows no number (Underdog's lock icon)
   const row = (side, q) => { const ok = fresh(q), mk = ok ? (nv ? q.impl / nv : q.impl) : null, p = pm[side], ev = ok && fin(p) ? p * q.dec - 1 : null, kind = q ? q.kind : "decimal";
-    return `<tr><td><b class="${side === "over" ? "up" : "down"}">${side === "over" ? "Over" : "Under"}</b></td><td>${ok ? esc(q.raw) : `<span class="muted">${q ? "stale" : "—"}</span>`}</td><td>${F.pct(mk, 1)}</td><td><b>${F.pct(p, 1)}</b></td><td>${fmtOdds(p, kind)}</td>
+    return `<tr><td><b class="${side === "over" ? "up" : "down"}">${side === "over" ? "Over" : "Under"}</b></td><td>${lk(side) ? '<span class="lockb" title="The odds box shows no number: Underdog has locked this side">🔒 Locked</span>' : ok ? esc(q.raw) : `<span class="muted">${q ? "stale" : "—"}</span>`}</td><td>${F.pct(mk, 1)}</td><td><b>${F.pct(p, 1)}</b></td><td>${fmtOdds(p, kind)}</td>
       <td class="${fin(p) && fin(mk) ? (p > mk ? "up" : "down") : ""}">${fin(p) && fin(mk) ? F.sg((p - mk) * 100, 1) : "—"}</td><td class="${ev > 0 ? "up" : ev < 0 ? "down" : ""}">${fin(ev) ? F.sg(ev, 3) : "—"}</td></tr>`; };
-  el.innerHTML = `<h3>Live odds <span class="muted">round ${F.hm(rt)} CT</span></h3>
+  el.innerHTML = `<h3>Live odds <span class="muted">round ${F.hm(rt)} CT</span>${lk("over") || lk("under") ? '<span class="lockb">🔒 LOCKED</span>' : ""}</h3>
     <table><tr><th></th><th>Underdog</th><th>Market</th><th>Model</th><th>Fair odds</th><th>Edge (pts)</th><th>EV / $1</th></tr>${row("over", O)}${row("under", U)}</table>
     <div class="small muted" style="margin-top:4px">${["over", "under"].map(sd => { const dg = OCR.oddsDiag[sd]; return !OCR.rects[sd] ? `${sd}: no box` : !dg ? `${sd}: waiting for first read` :
       `${sd} box reads “${esc(dg.text || "")}” ${F.n(Math.max(0, t - dg.at), 0)} s ago${dg.why && dg.why !== "ok" ? ` · ${esc(dg.why)}` : ""}`; }).join("<br>")}

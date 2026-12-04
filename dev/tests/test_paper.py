@@ -41,9 +41,13 @@ async def main():
         L = await pg.evaluate("({gate: __btc.M.projNow.gate, n: __btc.PT.trades.length, diag: __btc.OCR.oddsDiag.over.why, pk: __btc.M.projNow.pk, odds: __btc.OCR.odds.over})")
         print("locked:", L); assert L["gate"]["locked"] and L["n"] == n0 and L["pk"] is None and L["odds"] is None
         oc = await pg.inner_text("#odds"); assert "trading paused" in oc, oc
+        rows = oc.split("\n"); print("locked widget:", [r for r in rows if r.startswith(("Over", "Under", "LIVE ODDS"))])
+        assert any(r.startswith("Over") and "Locked" in r for r in rows) and "🔒 LOCKED" in oc and not any(r.startswith("Under") and "Locked" in r for r in rows)
+        await pg.locator("#odds").screenshot(path="/tmp/sweep/odds_locked.png")
         await pg.evaluate("window.__over = ''"); await pg.wait_for_timeout(2000); print("blank:", await pg.evaluate("__btc.OCR.oddsDiag.over.why"))
         await pg.evaluate("window.__over = '2.50x'"); await pg.wait_for_timeout(3000)
         print("after clean reads, locked?", await pg.evaluate("__btc.oddsLocked(Date.now()/1000)")); assert not await pg.evaluate("__btc.oddsLocked(Date.now()/1000)")
+        await pg.wait_for_timeout(3500); oc = await pg.inner_text("#odds"); assert "Locked" not in oc and "🔒 LOCKED" not in oc, oc[:200]
         # settlement + counterfactual memory on synthetic past rounds (Over wins in all)
         res = await pg.evaluate("""(async () => { const PT = __btc.PT, base = Math.floor(Date.now() / 1000 / 300) * 300 - 6000, bal0 = PT.bal;
           for (let i = 0; i < 8; i++) { const rt = base + i * 300, rows = []; for (let s = 10; s < 290; s += 5) rows.push([s, 0.6, 0.4, 0.5, 52010, 2.5, 1.6, 1]);
