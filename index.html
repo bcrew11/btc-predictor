@@ -25,12 +25,13 @@ button.primary{background:var(--accent);color:#06101f;border-color:var(--accent)
 button:disabled{opacity:.5;cursor:default}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
 .page{padding-top:12px;display:none;flex-direction:column;gap:12px}.page.on{display:flex}
-.gmain{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:12px;align-items:start}
+.gmain{display:grid;grid-template-columns:minmax(0,1fr) 380px;grid-template-rows:auto 1fr;grid-template-areas:"a s" "b s";gap:12px;align-items:start}.ga{grid-area:a}.gb{grid-area:b}.gmain>.side{grid-area:s}
 .side{display:flex;flex-direction:column;gap:12px}
 .g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.g3w{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(0,1fr)}.card{overflow-x:auto}
 .g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-@media(max-width:1200px){.gmain{grid-template-columns:1fr}.g3{grid-template-columns:1fr 1fr}}
-@media(max-width:800px){.g3,.g2{grid-template-columns:1fr}}
+@media(max-width:1200px){.g3w{grid-template-columns:1fr 1fr}.gmain{grid-template-columns:1fr;grid-template-rows:auto;grid-template-areas:"a" "s" "b"}.g3{grid-template-columns:1fr 1fr}}
+@media(max-width:800px){.g3,.g2,.g3w{grid-template-columns:1fr}nav{order:3;flex-basis:100%;overflow-x:auto;scrollbar-width:none}nav button{flex:none}.card{overflow-x:auto}.app{padding:0 8px 40px}.price{font-size:24px}}
 .tbar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
 .price{font-size:30px;font-weight:700;font-family:var(--mono)}
 .srcs{display:flex;gap:14px;font-size:11px;color:var(--muted);flex-wrap:wrap}
@@ -70,6 +71,7 @@ input,select{background:var(--bg);color:var(--txt);border:1px solid var(--line);
 .badge{font-size:10px;font-weight:700;letter-spacing:.05em;padding:2px 7px;border-radius:4px;white-space:nowrap}
 .b-ok{background:rgba(22,199,132,.18);color:var(--up)}.b-est{background:rgba(240,185,11,.18);color:var(--gold)}.b-ocr{background:rgba(90,169,255,.18);color:var(--accent)}.b-man{background:rgba(179,127,235,.2);color:#cfa8ff}.b-bad{background:rgba(234,57,67,.18);color:var(--down)}
 #ocr-wrap{position:relative;width:100%;max-width:900px}#ocr-vid{display:block;width:100%;border:1px solid var(--line);border-radius:6px;background:#000}#ocr-ovl{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:none}#ocr-empty{padding:30px 16px;color:var(--muted);border:1px dashed var(--line);border-radius:6px}
+#odds th,#odds td{padding:4px 3px}#odds th{font-size:9.5px}
 .trail{display:flex;gap:2px;margin-top:8px;height:8px}.trail i{flex:1;border-radius:1px}
 svg text{font-family:var(--mono)}
 </style>
@@ -86,12 +88,12 @@ svg text{font-family:var(--mono)}
   <div class="tbar"><div class="row"><span class="muted">BTC/USD · Coinbase</span><span class="price" id="px">—</span><span class="small muted" id="pxsub"></span></div><div class="srcs" id="srcs"></div></div>
   <div id="warn"></div>
   <div class="gmain">
-    <div class="left"><div class="card"><div class="tf" id="tfs"></div><div id="chartbox"><canvas id="chart"></canvas></div></div>
-    <div class="g3"><div class="card" id="pred"></div><div class="card" id="perf"></div><div class="card" id="recent"></div></div></div>
-    <div class="side"><div class="card" id="odds" style="display:none;border-color:#16c784"></div><div class="card" id="uline" style="border-color:#6d4bb5"></div><div class="card" id="cur"></div><div class="card" id="quick"></div><div class="card" id="cd"></div></div>
+    <div class="left ga"><div class="card"><div class="tf" id="tfs"></div><div id="chartbox"><canvas id="chart"></canvas></div></div></div>
+    <div class="left gb"><div class="g3"><div class="card" id="pred"></div><div class="card" id="perf"></div><div class="card" id="recent"></div></div>
+      <div class="g3 g3w"><div class="card" id="strats"></div><div class="card" id="inds"></div><div class="card" id="book"></div></div>
+      <div class="g2"><div class="card" id="flow"></div><div class="card" id="extra"></div></div></div>
+    <div class="side"><div class="card" id="proj" style="display:none;border-color:#f0b90b"></div><div class="card" id="odds" style="display:none;border-color:#16c784"></div><div class="card" id="uline" style="border-color:#6d4bb5"></div><div class="card" id="cur"></div><div class="card" id="quick"></div><div class="card" id="cd"></div></div>
   </div>
-  <div class="g3"><div class="card" id="strats"></div><div class="card" id="inds"></div><div class="card" id="book"></div></div>
-  <div class="g2"><div class="card" id="flow"></div><div class="card" id="extra"></div></div>
 </section>
 
 <section class="page" id="p-Analytics"></section>
@@ -255,7 +257,7 @@ const Cloud = {
     this.cfg = await Store.kvGet("cloud", null);
     if (!this.on()) { this.st.state = "off"; return; }
     try { await this.test(); await this.pull(true); } catch (e) { this.fail(e); }
-    setInterval(() => this.sync(), 15 * 60000);
+    this.timer = this.timer || setInterval(() => this.sync(), 15 * 60000);
     addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") this.push().catch(e => this.fail(e)); });
   },
   fail(e) { this.st.state = "error"; this.st.err = e.message || String(e); },
@@ -268,7 +270,7 @@ const Cloud = {
     this.st.private = j.private; this.st.state = "ok"; this.st.err = null;
   },
   mark(store, rows) { if (this.applying) return; if (store === "preds") rows.forEach(r => this.dirtyDays.add(dayKey(r.start))); if (store === "lines") rows.forEach(r => this.dirtyLineDays.add(dayKey(r.t))); },
-  markKv(k) { if (this.applying) return; if (k === "model") this.modelDirty = true; if (k === "liveOnline") this.settingsDirty = true; if (k === "settings" || k === "calib") { this.settingsDirty = true; Store.kvSet("settingsAt", Date.now()); } },
+  markKv(k) { if (this.applying) return; if (k === "model") this.modelDirty = true; if (k === "liveOnline" || k === "blend") this.settingsDirty = true; if (k === "settings" || k === "calib") { this.settingsDirty = true; Store.kvSet("settingsAt", Date.now()); } },
   async pull(full = false) {
     if (!this.on()) return;
     const list = await this.api("contents/preds") || [];
@@ -290,6 +292,7 @@ const Cloud = {
       if (m && m.json.model && (!Model || m.json.model.trainedAt > Model.trainedAt)) { Model = m.json.model; await Store.kvSet("model", Model); }
       const st = await this.get("settings.json"), localAt = await Store.kvGet("settingsAt", 0);
       if (st && st.json.liveOnline && st.json.liveOnline.rounds > OL.rounds) { OL.load(st.json.liveOnline); await Store.kvSet("liveOnline", OL.state()); }
+      if (st && st.json.blend && st.json.blend.rounds > BL.rounds) { BL.load(st.json.blend); await Store.kvSet("blend", BL.state()); }
       if (st && st.json.updatedAt > localAt) { Object.assign(S, st.json.settings || {}); await Store.kvSet("settings", {...S}); await Store.kvSet("calib", st.json.calib || []); await Store.kvSet("settingsAt", st.json.updatedAt); }
       else if (!st) this.settingsDirty = true;
     } finally { this.applying = false; }
@@ -327,7 +330,7 @@ const Cloud = {
     }
     if (this.settingsDirty) {
       await this.get("settings.json");
-      await this.put("settings.json", {version: 1, updatedAt: await Store.kvGet("settingsAt", Date.now()), settings: {...S}, calib: await Store.kvGet("calib", []), liveOnline: OL.state()}, "settings");
+      await this.put("settings.json", {version: 1, updatedAt: await Store.kvGet("settingsAt", Date.now()), settings: {...S}, calib: await Store.kvGet("calib", []), liveOnline: OL.state(), blend: BL.state()}, "settings");
       this.settingsDirty = false;
     }
     if (!(await this.api("contents/README.md"))) await this.put("README.md", DATA_README, "readme").catch(() => {});
@@ -811,6 +814,42 @@ async function ouProcess(rt) { // after a round settles: store its path, then sc
   OL.learnRound(path, line, ev, r.sig1m); r.olDone = true; await saveLine(r); await Store.kvSet("liveOnline", OL.state());
 }
 
+// ---- 5-second projections: the model's P(Over) weighed against the market's (Underdog odds, margin removed) ----
+const lg = p => Math.max(-7, Math.min(7, Math.log(p / (1 - p)))), BL_W0 = [0.5, 0.5];
+function marketP(t) { // no-vig P(Over) from the odds boxes, or null; flags an implausible pair (likely misread)
+  const O = OCR.odds.over, U = OCR.odds.under, f = q => q && t - q.at < 6, fO = f(O), fU = f(U);
+  if (fO && fU) { const s = O.impl + U.impl; if (s < 0.9 || s > 1.5) return {p: null, why: `odds pair doesn't add up (${F.pct(s, 0)} total), likely a misread`}; return {p: O.impl / s, both: true, margin: s - 1}; }
+  if (fO) return {p: Math.min(0.99, O.impl / (1 + (BL.margin ?? 0.05))), both: false}; if (fU) return {p: Math.max(0.01, 1 - U.impl / (1 + (BL.margin ?? 0.05))), both: false};
+  return {p: null, why: OCR.rects.over || OCR.rects.under ? "no fresh odds read" : "no odds boxes drawn"};
+}
+const BL = { // online logistic pooling: logit P = b + wModel·logit(model) + wMarket·logit(market); learned from settled rounds
+  w: [...BL_W0], b: 0, n: 0, rounds: 0, lr: 0.01, lam: 0.003, margin: null,
+  buckets: OL.buckets.map(b => ({k: b.k, lo: b.lo, hi: b.hi, n: 0, bm: 0, bk: 0, bc: 0, am: 0, ak: 0, ac: 0})),
+  pred(pm, pk) { if (!fin(pk)) return pm; return clampP(1 / (1 + Math.exp(-(this.b + this.w[0] * lg(pm) + this.w[1] * lg(pk))))); },
+  learn(proj, y) { // proj rows: [sec into round, pModel, pMarket|null, pCombined as shown, ref]
+    for (const [sec, pm, pk, pc] of proj) { const T = 300 - sec, bk = this.buckets.find(b => T >= b.lo && T < b.hi);
+      if (bk && fin(pk)) { bk.n++; bk.bm += (pm - y) ** 2; bk.bk += (pk - y) ** 2; bk.bc += (pc - y) ** 2; bk.am += (pm > 0.5) === !!y; bk.ak += (pk > 0.5) === !!y; bk.ac += (pc > 0.5) === !!y; }
+      if (!fin(pk)) continue; const x = [lg(pm), lg(pk)], e = this.pred(pm, pk) - y;
+      for (let j = 0; j < 2; j++) this.w[j] -= this.lr * (e * x[j] + this.lam * (this.w[j] - BL_W0[j])); this.b -= this.lr * (e + this.lam * this.b); this.n++; }
+    this.rounds++; },
+  state() { return {w: this.w, b: this.b, n: this.n, rounds: this.rounds, buckets: this.buckets, margin: this.margin}; },
+  load(st) { if (st && st.w && st.w.length === 2) Object.assign(this, {w: st.w, b: st.b, n: st.n, rounds: st.rounds, buckets: st.buckets || this.buckets, margin: st.margin ?? null}); },
+};
+let lastProj = 0;
+async function projTick() { // every 5 s during a round with a known line: record a projection (append-only, never edited)
+  const t = now(), rt = lineStart(t), sec = Math.floor(t - rt); if (t - lastProj < 5 || sec < 2 || sec > 298) return;
+  const lv = lineView(rt); if (lv.value == null) return; const rp = refPrice(), ou = rp ? ouLive(rt, +lv.value, rp.v) : null; if (!ou) return;
+  lastProj = t; const mk = marketP(t); if (mk.both) BL.margin = BL.margin == null ? mk.margin : 0.95 * BL.margin + 0.05 * mk.margin;
+  const pc = BL.pred(ou.p, mk.p), r = getLine(rt), q4 = v => Math.round(v * 1e4) / 1e4; r.proj = r.proj || [];
+  r.proj.push([sec, q4(ou.p), fin(mk.p) ? q4(mk.p) : null, q4(pc), r2(rp.v)]); r.projLine = r.projLine || String(lv.value);
+  M.projNow = {rt, sec, at: t, pm: ou.p, pk: mk.p, pc, why: mk.why, both: mk.both, line: +lv.value, lineSt: lv.status, ref: rp.v, refSrc: rp.src, T: ou.T};
+  await saveLine(r);
+}
+async function projScore(rt) { // once the round's expiration value is known, score its projections, then learn the blend
+  const r = Lines.get(rt), line = r && (r.obs ?? r.estL ?? r.est), ev = r && (r.ev ?? r.evEst); if (!r || r.projDone || !r.proj || !r.proj.length || !line || !ev) return;
+  const y = toCents(ev) > toCents(line) ? 1 : 0; r.projY = y; BL.learn(r.proj, y); r.projDone = true; await saveLine(r); await Store.kvSet("blend", BL.state());
+}
+
 async function lineTick() {
   idxTick();
   const t = now(), cs = lineStart(t);
@@ -826,6 +865,7 @@ async function lineTick() {
     if (ch && r.evEst) setTimeout(() => rescoreLine(rt), 3000);
     if (r.sig1m == null && t >= rt && prelim && !prelim.err && fin(prelim.x.rv15)) { r.sig1m = prelim.x.rv15; ch = true; }
     if (r.evEst && !r.olDone && t >= r.end + 3) await ouProcess(rt);
+    if (r.evEst && r.proj && !r.projDone && t >= r.end + 3) await projScore(rt);
     if (OCR.worker && OCR.rects.line && t >= rt && t < rt + 300 && !r.tracked) { r.tracked = 1; ch = true; } // screen reading ran during this round
     if (ch) await saveLine(r);
   }
@@ -877,7 +917,7 @@ const OCR = {
     const R_ = this.rects; if (!this.worker || !this.active() || !(R_.line || R_.price || R_.over || R_.under) || this.busy || Date.now() - this.last < 700) return;
     this.busy = true; this.last = Date.now();
     try {
-      const fr = await this.frame(), t0 = now();
+      const fr = await this.frame(), t0 = now(); if (!fr || !this.dims(fr)[0]) return;
       if (this.rects.cd) { const c = await this.read(fr, this.rects.cd), m = /(\d{1,2}):(\d{2})/.exec(c.text); this.cd = m ? {rem: +m[1] * 60 + +m[2], at: t0, text: c.text} : {rem: null, at: t0, text: c.text}; }
       const w2 = this.worker2 || this.worker;
       const side2 = (async () => {     // live price + odds on the second worker, in parallel with the line read
@@ -887,8 +927,8 @@ const OCR = {
       for (const side of ["over", "under"]) if (R_[side]) { const o = await this.read(fr, R_[side], w2), q = parseOdds(o.text, this.fmt), prev = this.oddsPrev[side];
         this.oddsDiag[side] = {text: o.text, conf: o.conf, at: t0, why: !q ? "no odds pattern found in the text" : null};
         // accept a clear read at once, a fuzzier one when it repeats
-        if (q && (o.conf >= 70 || (o.conf >= 30 && prev && prev.raw === q.raw))) { this.odds[side] = {...q, at: t0, conf: o.conf}; this.oddsDiag[side].why = "ok"; }
-        else if (q) this.oddsDiag[side].why = `low confidence (${Math.round(o.conf)}), waiting for a repeat`;
+        if (q && (o.conf >= 70 || (prev && prev.raw === q.raw))) { this.odds[side] = {...q, at: t0, conf: o.conf}; this.oddsDiag[side].why = "ok"; }
+        else if (q) this.oddsDiag[side].why = `new value, confirming on next read`;
         this.oddsPrev[side] = q; }
       })();
       if (!R_.line) { await side2; return; }
@@ -1197,7 +1237,7 @@ async function loop() {
     else if (t - lastPrelim >= S.prelimEvery && (S.lockMode === "line" || t < anc(nb) - S.lockOffset)) { lastPrelim = t; prelim = predictFor(nb); if (!prelim.err) { trail.push({s: nb, d: prelim.dir, p: prelim.prob}); while (trail.length > 120) trail.shift(); } }
     await processBoundaries();
     await liveCheckpoint();
-    await lineTick(); OCR.tick();
+    await lineTick(); await projTick(); OCR.tick();
   } catch (e) { console.error(e); }
   busy = false;
 }
@@ -1214,7 +1254,7 @@ $("nav").addEventListener("click", e => { const b = e.target.closest("button"); 
 // --- chart ---
 const TFS = [["5s", 5], ["15s", 15], ["30s", 30], ["1m", 60], ["5m", 300], ["15m", 900], ["1h", 3600]];
 let tf = 60, visible = 120, offsetBars = 0, hover = null, drag = null;
-$("tfs").innerHTML = TFS.map(([n, s]) => `<button data-s="${s}" class="${s === 60 ? "on" : ""}">${n}</button>`).join("") + `<span class="small muted" id="tfnote"></span>`;
+$("tfs").innerHTML = TFS.map(([n, s]) => `<button data-s="${s}" class="${s === 60 ? "on" : ""}">${n}</button>`).join("") + `<span class="small muted" id="tfnote"></span><span class="small muted" style="margin-left:auto">Ctrl/⌘ + scroll or pinch to zoom</span>`;
 $("tfs").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; tf = +b.dataset.s; offsetBars = 0; [...$("tfs").querySelectorAll("button")].forEach(x => x.classList.toggle("on", x === b)); drawChart(); });
 function candlesFor(sec) {
   if (sec < 60) { const out = new Map(); for (const b of M.sec1) { const k = b.t - b.t % sec; const c = out.get(k); if (!c) out.set(k, {t: k, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v}); else { c.h = Math.max(c.h, b.h); c.l = Math.min(c.l, b.l); c.c = b.c; c.v += b.v; } } return [...out.values()].slice(-400); }
@@ -1240,22 +1280,25 @@ function drawChart() {
   const raw = (hi - lo) / 6, mag = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw);
   for (let p = Math.ceil(lo / step) * step; p <= hi; p += step) { x.strokeStyle = "#1c2330"; x.beginPath(); x.moveTo(0, Y(p)); x.lineTo(PW, Y(p)); x.stroke(); x.fillStyle = "#8a94a6"; x.fillText(p.toLocaleString("en-US", {maximumFractionDigits: step < 1 ? 2 : 0}), PW + 6, Y(p) + 4); }
   const every = Math.max(1, Math.round(90 / bw));
-  D.forEach((d, i) => { if ((D.length - 1 - i) % every) return; const t = new Date(d.t * 1000); const s = tf >= 3600 ? t.toLocaleString([], {month: "short", day: "numeric", hour: "2-digit"}) : t.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: tf < 60 ? "2-digit" : undefined});
-    x.fillStyle = "#8a94a6"; x.fillText(s, Math.min(PW - 60, Math.max(0, X(i) - 22)), H - 6); x.strokeStyle = "#1c2330"; x.beginPath(); x.moveTo(X(i), 6); x.lineTo(X(i), H - AY); x.stroke(); });
+  let axR = -1e9; D.forEach((d, i) => { if ((D.length - 1 - i) % every) return; const t = new Date(d.t * 1000); const s = tf >= 3600 ? t.toLocaleString([], {month: "short", day: "numeric", hour: "2-digit"}) : t.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: tf < 60 ? "2-digit" : undefined});
+    const lx = Math.min(PW - x.measureText(s).width - 4, Math.max(0, X(i) - 22)); if (lx < axR + 8) return; axR = lx + x.measureText(s).width; x.fillStyle = "#8a94a6"; x.fillText(s, lx, H - 6); x.strokeStyle = "#1c2330"; x.beginPath(); x.moveTo(X(i), 6); x.lineTo(X(i), H - AY); x.stroke(); });
   const ist = anc(curStart(now())), mi = D.findIndex(d => d.t >= ist - (ist % tf + tf) % tf);
   if (mi >= 0) { const mx = x0 + mi * bw; x.strokeStyle = "#f0b90b"; x.setLineDash([3, 3]); x.beginPath(); x.moveTo(mx, 6); x.lineTo(mx, H - AY); x.stroke(); x.setLineDash([]); x.fillStyle = "#f0b90b"; x.fillText("interval start", mx - 90 > 0 ? mx - 90 : mx + 3, 18); }
   const vt = 6 + PH + 6;
   D.forEach((d, i) => { const col = d.c >= d.o ? "#16c784" : "#ea3943", xx = X(i); x.strokeStyle = x.fillStyle = col; x.beginPath(); x.moveTo(xx, Y(d.h)); x.lineTo(xx, Y(d.l)); x.stroke();
     const tp = Y(Math.max(d.o, d.c)), bt = Y(Math.min(d.o, d.c)), w2 = Math.max(1, bw * 0.7); x.fillRect(xx - w2 / 2, tp, w2, Math.max(1, bt - tp));
     if (vm) { const vh = (d.v || 0) / vm * VH; x.globalAlpha = 0.45; x.fillRect(xx - w2 / 2, vt + VH - vh, w2, vh); x.globalAlpha = 1; } });
-  for (const [p, col, nm] of lines) { if (p < lo || p > hi) continue; x.strokeStyle = col; x.setLineDash([5, 4]); x.beginPath(); x.moveTo(0, Y(p)); x.lineTo(PW, Y(p)); x.stroke(); x.setLineDash([]);
-    x.fillStyle = col; x.fillRect(PW, Y(p) - 8, AX, 16); x.fillStyle = "#0b0e14"; x.fillText(p.toFixed(0), PW + 6, Y(p) + 4); x.fillStyle = col; x.fillText(nm, 6, Y(p) - 4); }
-  const L = D[D.length - 1]; x.fillStyle = L.c >= L.o ? "#16c784" : "#ea3943"; x.fillRect(PW, Y(L.c) - 9, AX, 18); x.fillStyle = "#fff"; x.fillText(L.c.toFixed(2), PW + 5, Y(L.c) + 4);
+  const L = D[D.length - 1], lv = lines.filter(([p]) => p >= lo && p <= hi).map(([p, col, nm]) => ({p, col, nm, y: Y(p)}));
+  const tags = [...lv.map(o => ({...o, txt: o.p.toFixed(0), fg: "#0b0e14", h: 16})), {y: Y(L.c), col: L.c >= L.o ? "#16c784" : "#ea3943", txt: L.c.toFixed(2), fg: "#fff", h: 18, last: true}].sort((a, b) => a.y - b.y);
+  const spread = (arr, gap, key) => { for (let i = 1; i < arr.length; i++) arr[i][key] = Math.max(arr[i][key], arr[i - 1][key] + gap); }; // push overlapping labels down
+  tags.forEach(o => o.ty = o.y); spread(tags, 17, "ty"); const names = [...lv].sort((a, b) => a.y - b.y); names.forEach(o => o.ny = o.y - 4); spread(names, 15, "ny");
+  for (const o of lv) { x.strokeStyle = o.col; x.setLineDash([5, 4]); x.beginPath(); x.moveTo(0, o.y); x.lineTo(PW, o.y); x.stroke(); x.setLineDash([]); x.fillStyle = "rgba(11,14,20,.85)"; x.fillRect(3, o.ny - 10, x.measureText(o.nm).width + 6, 13); x.fillStyle = o.col; x.fillText(o.nm, 6, o.ny); }
+  for (const o of tags) { x.fillStyle = o.col; x.fillRect(PW, o.ty - o.h / 2, AX, o.h); x.fillStyle = o.fg; x.fillText(o.txt, PW + (o.last ? 5 : 6), o.ty + 4); }
   if (hover && hover.x < PW) { const i = Math.floor((hover.x - x0) / bw), d = D[i]; x.strokeStyle = "#5b6577"; x.setLineDash([2, 3]); x.beginPath(); x.moveTo(hover.x, 6); x.lineTo(hover.x, H - AY); x.moveTo(0, hover.y); x.lineTo(PW, hover.y); x.stroke(); x.setLineDash([]);
     if (d) { const s = `${new Date(d.t * 1000).toLocaleString()}  O ${d.o.toFixed(2)}  H ${d.h.toFixed(2)}  L ${d.l.toFixed(2)}  C ${d.c.toFixed(2)}  V ${(d.v || 0).toFixed(3)}`; x.fillStyle = "rgba(11,14,20,.85)"; x.fillRect(4, 4, x.measureText(s).width + 10, 18); x.fillStyle = d.c >= d.o ? "#16c784" : "#ea3943"; x.fillText(s, 9, 17); } }
 }
 const cvEl = $("chart");
-cvEl.addEventListener("wheel", e => { e.preventDefault(); visible = Math.max(20, Math.min(400, Math.round(visible * (e.deltaY > 0 ? 1.12 : 0.89)))); drawChart(); }, {passive: false});
+cvEl.addEventListener("wheel", e => { if (!(e.ctrlKey || e.metaKey)) return; e.preventDefault(); visible = Math.max(20, Math.min(400, Math.round(visible * (e.deltaY > 0 ? 1.12 : 0.89)))); drawChart(); }, {passive: false});
 cvEl.addEventListener("mousemove", e => { const r = cvEl.getBoundingClientRect(); hover = {x: e.clientX - r.left, y: e.clientY - r.top}; if (drag) { const bw = (cvEl.clientWidth - 78) / visible; offsetBars = Math.max(0, drag.o + Math.round((hover.x - drag.x) / bw)); } drawChart(); });
 cvEl.addEventListener("mousedown", e => { const r = cvEl.getBoundingClientRect(); drag = {x: e.clientX - r.left, o: offsetBars}; });
 addEventListener("mouseup", () => drag = null); cvEl.addEventListener("mouseleave", () => { hover = null; drag = null; drawChart(); });
@@ -1336,10 +1379,11 @@ function renderPerf() {
     <table><tr><th>Last</th><th>n</th><th>Accuracy</th><th>95% CI</th></tr>${[10, 25, 50, 100, 500].map(k => { const a = acc(c.slice(-k)); return `<tr><td>${k}</td><td>${a.n}</td><td class="${a.acc > 0.5 ? "up" : a.acc < 0.5 ? "down" : ""}">${F.pct(a.acc)}</td><td class="muted">${F.pct(a.lo, 0)}–${F.pct(a.hi, 0)}</td></tr>`; }).join("")}</table>
     ${o.n < 400 ? `<div class="note">With ${o.n} results the 95% interval is about ±${(98 / Math.sqrt(o.n)).toFixed(0)} points: too wide to separate skill from luck.</div>` : ""}`;
 }
-function renderRecent() {
-  const r = [...Preds.values()].sort((a, b) => b.start - a.start).slice(0, 25);
-  $("recent").innerHTML = `<h3>Recent predictions</h3><div class="scroll"><table><tr><th>Interval</th><th>Call</th><th>Prob</th><th>Open</th><th>Close</th><th>Result</th></tr>${r.map(p => `<tr><td>${F.hm(p.start)}</td><td class="${p.dir === "UP" ? "up" : p.dir === "DOWN" ? "down" : ""}">${p.dir}</td><td>${F.pct(p.prob)}</td><td>${F.n(p.open)}</td><td>${F.n(p.close)}</td>
-    <td>${p.status === "scored" ? `<span class="pill ${p.correct ? "up-bg" : "down-bg"}">${p.correct ? "✓" : "✗"} ${p.actual}</span>` : `<span class="muted" title="${esc(p.voidReason || "")}">${p.status}</span>`}</td></tr>`).join("")}</table></div>`;
+function renderRecent() { // line-mode rounds are called and scored on Over/Under against the Underdog line
+  const r = [...Preds.values()].sort((a, b) => b.start - a.start).slice(0, 25), ln = p => p.lockMode === "line";
+  const call = p => p.dir === "NONE" ? "—" : ln(p) ? (p.dir === "UP" ? "OVER" : "UNDER") : p.dir, res = p => ln(p) ? (p.ou || "pending line") : p.actual;
+  $("recent").innerHTML = `<h3>Recent predictions</h3><div class="scroll"><table><tr><th>Interval</th><th>Call</th><th>Prob</th><th>Line / open</th><th>Close</th><th>Result</th></tr>${r.map(p => `<tr><td>${F.hm(p.start)}</td><td class="${p.dir === "UP" ? "up" : p.dir === "DOWN" ? "down" : ""}">${call(p)}</td><td>${F.pct(p.prob)}</td><td>${F.n(ln(p) && p.lineAtLock != null ? +p.lineAtLock : p.open)}</td><td>${F.n(p.close)}</td>
+    <td>${p.status === "scored" ? (p.correct == null ? `<span class="muted">${esc(res(p))}</span>` : `<span class="pill ${p.correct ? "up-bg" : "down-bg"}">${p.correct ? "✓" : "✗"} ${esc(res(p))}</span>`) : `<span class="muted" title="${esc(p.voidReason || "")}">${p.status}</span>`}</td></tr>`).join("")}</table></div>`;
 }
 function renderStrats() {
   const calls = prelim && prelim.calls || {}, live = {}; for (const p of scored().filter(p => p.dataOk && p.callsCorrect)) for (const [k, v] of Object.entries(p.callsCorrect)) (live[k] = live[k] || []).push(v);
@@ -1431,6 +1475,21 @@ function pxLag() { // how Underdog's displayed price lines up with the index: be
   return {best: out[0], zero, n: L.length, bias: diffs.length ? medianAvg(diffs) : null};
 }
 M.oddsLog = [];
+function renderProj() {
+  const el = $("proj"), t = now(), rt = lineStart(t), P = M.projNow && M.projNow.rt === rt && t - M.projNow.at < 15 ? M.projNow : null, r = Lines.get(rt);
+  el.style.display = P ? "" : "none"; if (!P) return;
+  const over = P.pc > 0.5, conf = Math.max(P.pc, 1 - P.pc), nx = Math.max(0, 5 - (t - P.at)), rows = (r && r.proj) || [];
+  const ser = [{c: "#9aa4b2", n: "market", pts: rows.filter(q => fin(q[2])).map(q => ({t: q[0], v: q[2] * 100}))}, {c: "#5b8def", n: "model", pts: rows.map(q => ({t: q[0], v: q[1] * 100}))}, {c: "#f0b90b", n: "projection", pts: rows.map(q => ({t: q[0], v: q[3] * 100}))}];
+  const B = BL.buckets, n = B.reduce((a, b) => a + b.n, 0), sm = k => B.reduce((a, b) => a + b[k], 0) / Math.max(1, n);
+  el.innerHTML = `<h3>Live projection <span class="muted">round ${F.hm(rt)} CT · every 5 s</span></h3>
+    <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap"><span class="${over ? "up" : "down"}" style="font-size:26px;font-weight:700">${over ? "OVER" : "UNDER"} ${F.pct(conf, 0)}</span>
+      <span class="muted small">${F.usd(P.line)} line · ${Math.round(P.T)} s left · next in ${Math.ceil(nx)} s</span></div>
+    <div class="kv" style="margin-top:6px"><div><label>Model</label><b>${F.pct(P.pm, 1)}</b></div><div><label>Market (odds)</label><b>${fin(P.pk) ? F.pct(P.pk, 1) : "—"}</b></div>
+      <div><label>Weight model / market</label><b>${F.n(BL.w[0], 2)} / ${F.n(BL.w[1], 2)}</b></div></div>
+    ${rows.length > 1 ? `<div style="margin-top:6px">${lineSVG(ser, {h: 90, ref: 50, w: Math.max(260, (el.clientWidth || 380) - 30), yf: v => v.toFixed(0) + "%", xf: v => `${Math.round(300 - v)} s left`})}<div class="small muted">P(Over) this round; dashed line = 50%</div></div>` : ""}
+    <div class="note">${fin(P.pk) ? `Weighs the model against Underdog's odds${P.both ? " (margin removed)" : " (one side only, margin estimated)"}.` : `Model only: ${esc(P.why || "no odds")}.`}
+      ${n ? `Scored so far (${BL.rounds} rounds, ${n} projections with odds): Brier projection ${F.n(sm("bc"), 3)} · model ${F.n(sm("bm"), 3)} · market ${F.n(sm("bk"), 3)} (lower is better).` : "Weights start 50/50 and are learned from each settled round."} Recorded as made, never edited. Research only, not betting advice.</div>`;
+}
 function renderOdds() {
   const el = $("odds"), on = OCR.active() && (OCR.rects.over || OCR.rects.under);
   el.style.display = on ? "" : "none"; if (!on) return;
@@ -1443,22 +1502,25 @@ function renderOdds() {
   el.innerHTML = `<h3>Live odds <span class="muted">round ${F.hm(rt)} CT</span></h3>
     <table><tr><th></th><th>Underdog</th><th>Market</th><th>Model</th><th>Fair odds</th><th>Edge (pts)</th><th>EV / $1</th></tr>${row("over", O)}${row("under", U)}</table>
     <div class="small muted" style="margin-top:4px">${["over", "under"].map(sd => { const dg = OCR.oddsDiag[sd]; return !OCR.rects[sd] ? `${sd}: no box` : !dg ? `${sd}: waiting for first read` :
-      `${sd} box reads “${esc(dg.text || "")}” ${F.n(t - dg.at, 0)} s ago${dg.why && dg.why !== "ok" ? ` · ${esc(dg.why)}` : ""}`; }).join("<br>")}</div>
+      `${sd} box reads “${esc(dg.text || "")}” ${F.n(Math.max(0, t - dg.at), 0)} s ago${dg.why && dg.why !== "ok" ? ` · ${esc(dg.why)}` : ""}`; }).join("<br>")}</div>
     <div class="note">Market % is the odds' implied probability${nv ? `, with Underdog's margin (${F.pct(nv - 1, 1)}) removed` : ""}. Model uses line ${F.usd(lv.value != null ? +lv.value : null)} (${lv.status.split(" — ")[0]}) and ${rp ? esc(rp.src) : "no reference price"}. Estimates for research, not betting advice.</div>`;
   if (fO || fU) { const last = M.oddsLog[M.oddsLog.length - 1]; if (!last || t - last.t >= 5) { M.oddsLog.push({t: Math.round(t), o: fO ? r2(O.impl) : null, u: fU ? r2(U.impl) : null, m: ou ? r2(ou.p) : null, px: rp ? r2(rp.v) : null}); if (M.oddsLog.length > 2000) M.oddsLog.splice(0, 200); } }
 }
 
-function renderLive() { renderOdds(); renderTop(); renderLine(); renderPred(); renderCur(); renderQuick(); }
+function keepScroll(fn) { // re-rendered panels keep the user's scroll position inside their lists
+  const saved = []; document.querySelectorAll(".page.on .scroll, .page.on .tall").forEach(e => { if (!e.scrollTop && !e.scrollLeft) return; const c = e.closest("[id]"); if (c) saved.push([c.id, [...c.querySelectorAll(".scroll, .tall")].indexOf(e), e.scrollTop, e.scrollLeft]); });
+  try { fn(); } finally { for (const [id, i, top, left] of saved) { const e = $(id) && $(id).querySelectorAll(".scroll, .tall")[i]; if (e) { e.scrollTop = top; e.scrollLeft = left; } } } }
+function renderLive() { renderProj(); renderOdds(); renderTop(); renderLine(); renderPred(); renderCur(); renderQuick(); }
 function renderLiveSlow() { renderPerf(); renderRecent(); renderStrats(); renderInds(); renderBook(); renderFlow(); renderExtra(); drawChart(); }
 
 // --- small SVG charts ---
-function lineSVG(series, {h = 180, ref = null, yf = v => v.toFixed(2)} = {}) {
+function lineSVG(series, {h = 180, ref = null, yf = v => v.toFixed(2), xf = F.dt, w = 640} = {}) {
   const pts = series.flatMap(s => s.pts); if (!pts.length) return '<div class="empty">No data yet</div>';
-  const W = 640; let lo = Math.min(...pts.map(p => p.v)), hi = Math.max(...pts.map(p => p.v)); if (ref != null) { lo = Math.min(lo, ref); hi = Math.max(hi, ref); } if (hi === lo) { hi++; lo--; }
+  const W = w; let lo = Math.min(...pts.map(p => p.v)), hi = Math.max(...pts.map(p => p.v)); if (ref != null) { lo = Math.min(lo, ref); hi = Math.max(hi, ref); } if (hi === lo) { hi++; lo--; }
   const t0 = Math.min(...pts.map(p => p.t)), t1 = Math.max(...pts.map(p => p.t)), L = 52, X = t => L + (t - t0) / Math.max(1, t1 - t0) * (W - L - 8), Y = v => 6 + (hi - v) / (hi - lo) * (h - 32);
   return `<svg viewBox="0 0 ${W} ${h}" width="100%" height="${h}" preserveAspectRatio="none">${[lo, (lo + hi) / 2, hi].map(v => `<line x1="${L}" x2="${W - 8}" y1="${Y(v)}" y2="${Y(v)}" stroke="#1c2330"/><text x="2" y="${Y(v) + 4}" fill="#8a94a6" font-size="10">${yf(v)}</text>`).join("")}
     ${ref != null ? `<line x1="${L}" x2="${W - 8}" y1="${Y(ref)}" y2="${Y(ref)}" stroke="#f0b90b" stroke-dasharray="4 4"/>` : ""}${series.map(s => `<polyline fill="none" stroke="${s.c}" stroke-width="1.5" points="${s.pts.map(p => `${X(p.t).toFixed(1)},${Y(p.v).toFixed(1)}`).join(" ")}"/>`).join("")}
-    <text x="${L}" y="${h - 4}" fill="#8a94a6" font-size="10">${F.dt(t0)}</text><text x="${W - 110}" y="${h - 4}" fill="#8a94a6" font-size="10">${F.dt(t1)}</text></svg>
+    <text x="${L}" y="${h - 4}" fill="#8a94a6" font-size="10">${xf(t0)}</text><text x="${W - 8}" text-anchor="end" y="${h - 4}" fill="#8a94a6" font-size="10">${xf(t1)}</text></svg>
     ${series.length > 1 ? `<div class="small muted">${series.map(s => `<span style="margin-right:10px"><i style="display:inline-block;width:10px;height:3px;background:${s.c};vertical-align:middle"></i> ${esc(s.n)}</span>`).join("")}</div>` : ""}`;
 }
 function calSVG(rows) {
@@ -1509,9 +1571,9 @@ function renderAnalytics() {
 function download(name, text, type) { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], {type})); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); }
 function bindAnalytics() {
   $("incf").onchange = e => { incFlag = e.target.checked; renderAnalytics(); };
-  $("csv").onclick = () => { const cols = ["start_local", "start_utc", "strategy", "dir", "actual", "correct", "prob", "open", "close", "predClose", "move", "regime", "support", "resistance", "dataOk", "status", "voidReason", "closeSrc", "lockedAt_utc", "hash"];
+  $("csv").onclick = () => { const cols = ["start_local", "start_utc", "strategy", "dir", "actual", "correct", "prob", "open", "close", "predClose", "move", "regime", "support", "resistance", "dataOk", "status", "voidReason", "closeSrc", "lockedAt_utc", "hash", "lockMode", "lineAtLock", "lineSrcAtLock", "pOverAtLock", "ou"];
     const q = v => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-    const rs = [...Preds.values()].sort((a, b) => a.start - b.start).map(p => ({...p, start_local: new Date(p.start * 1000).toLocaleString(), start_utc: new Date(p.start * 1000).toISOString(), lockedAt_utc: new Date(p.lockedAt * 1000).toISOString()}));
+    const rs = [...Preds.values()].sort((a, b) => a.start - b.start).map(p => ({...p, start_local: new Date(p.start * 1000).toLocaleString(), start_utc: new Date(p.start * 1000).toISOString(), lockedAt_utc: fin(p.lockedAt) ? new Date(p.lockedAt * 1000).toISOString() : ""}));
     download(`btc_predictions_${new Date().toISOString().slice(0, 10)}.csv`, [cols.join(","), ...rs.map(r => cols.map(c => q(r[c])).join(","))].join("\n"), "text/csv"); };
   $("bkp").onclick = () => download(`btc_predictor_backup_${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({version: 1, preds: [...Preds.values()], settings: S}), "application/json");
   $("rst").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const d = JSON.parse(await f.text()); const add = (d.preds || []).filter(p => !Preds.has(p.start)); add.forEach(p => Preds.set(p.start, p)); await Store.putMany("preds", add); renderAnalytics(); } catch (x) { $("p-Analytics").insertAdjacentHTML("afterbegin", `<div class="warnbar">Could not read backup: ${esc(x.message)}</div>`); } };
@@ -1576,7 +1638,7 @@ function bindCloud() {
     const repo = $("cl-repo").value.trim().replace(/^https:\/\/github.com\//, "").replace(/\/$/, ""), token = $("cl-tok").value.trim();
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !token) { msg("Enter owner/repo and the token."); return; }
     Cloud.cfg = {repo, token}; msg("Checking…");
-    try { await Cloud.test(); await Store.kvSet("cloud", Cloud.cfg); msg("Connected. Syncing…"); await Cloud.pull(true); await Cloud.push(); renderSettings(); setInterval(() => Cloud.sync(), 15 * 60000); }
+    try { await Cloud.test(); await Store.kvSet("cloud", Cloud.cfg); msg("Connected. Syncing…"); await Cloud.pull(true); await Cloud.push(); renderSettings(); Cloud.timer = Cloud.timer || setInterval(() => Cloud.sync(), 15 * 60000); }
     catch (e) { Cloud.cfg = null; msg(e.message); }
   };
   if ($("cl-sync")) $("cl-sync").onclick = async () => { msg("Syncing…"); await Cloud.sync(); renderSettings(); };
@@ -1692,7 +1754,9 @@ function renderUnderdog(full) {
       <table style="margin-top:8px"><tr><th>Time left</th><th>n</th><th>Old method</th><th>New baseline</th><th>Learned</th></tr>${B.map(b => b.n ? `<tr><td>${b.k}</td><td>${b.n}</td>
         <td>${F.n(b.bo / b.n, 3)} <span class="muted">${F.pct(b.ao / b.n, 0)}</span></td><td class="${b.bb < b.bo ? "up" : ""}">${F.n(b.bb / b.n, 3)} <span class="muted">${F.pct(b.ab / b.n, 0)}</span></td>
         <td class="${b.bm < b.bb ? "up" : ""}">${F.n(b.bm / b.n, 3)} <span class="muted">${F.pct(b.am / b.n, 0)}</span></td></tr>` : "").join("") || '<tr><td colspan="5" class="muted">No settled rounds yet</td></tr>'}</table>
-      <div class="note">Brier score (lower is better) with accuracy in grey, measured on each round <b>before</b> the model learned from it. "Old method" ignores the 60-second averaging and fat tails; "new baseline" includes them; "learned" adds the online correction (momentum, volatility shifts) on top.${tot ? "" : " Fills in after the first settled round."}</div>`; }
+      ${(() => { const C = BL.buckets; return `<h3 style="margin-top:12px">5-second projections: model vs market vs combined</h3><div class="kv"><div><label>Rounds scored</label><b>${BL.rounds}</b></div><div><label>Weights model / market / bias</label><b>${F.n(BL.w[0], 2)} / ${F.n(BL.w[1], 2)} / ${F.n(BL.b, 2)}</b></div><div><label>Avg. Underdog margin</label><b>${BL.margin != null ? F.pct(BL.margin, 1) : "—"}</b></div></div>
+      <table style="margin-top:8px"><tr><th>Time left</th><th>n</th><th>Model</th><th>Market</th><th>Combined</th></tr>${C.map(b => b.n ? `<tr><td>${b.k}</td><td>${b.n}</td><td>${F.n(b.bm / b.n, 3)} <span class="muted">${F.pct(b.am / b.n, 0)}</span></td><td>${F.n(b.bk / b.n, 3)} <span class="muted">${F.pct(b.ak / b.n, 0)}</span></td><td class="${b.bc < Math.min(b.bm, b.bk) ? "up" : ""}">${F.n(b.bc / b.n, 3)} <span class="muted">${F.pct(b.ac / b.n, 0)}</span></td></tr>` : "").join("") || '<tr><td colspan="5" class="muted">No scored projections with odds yet</td></tr>'}</table>`; })()}
+      <div class="note">Brier score (lower is better) with accuracy in grey, measured on each round <b>before</b> the model learned from it. Projection rows count only moments when odds were on screen. "Old method" ignores the 60-second averaging and fat tails; "new baseline" includes them; "learned" adds the online correction (momentum, volatility shifts) on top.${tot ? "" : " Fills in after the first settled round."}</div>`; }
   const lm = LL.m || LL.fit(), le = $("ud-learn");
   if (le) { const best = (lm.byOff || []).filter(b => b.n).sort((a, b) => a.mae - b.mae)[0], c = lm.cross, co = clockOffset();
     const pros = [...Lines.values()].filter(r => r.obs && r.estL), pe = pros.map(r => Math.abs(+r.obs - +r.estL)), pex = pros.filter(r => toCents(r.obs) === toCents(r.estL)).length;
@@ -1870,14 +1934,14 @@ async function history(days) {
   Status.hist = r.error ? {state: "failed", err: r.error} : {state: "done"};
   return r;
 }
-window.__btc = {parseOdds, refPrice, pxLag, Preds, Status, M, S, Cloud, livePred, Lines, OCR, idxNow, lineView, LL, saveLine, OL, ouBase, ouLive, get Model() { return Model; }, get prelim() { return prelim; }}; // for inspection from the browser console
+window.__btc = {BL, projTick, projScore, marketP, parseOdds, refPrice, pxLag, Preds, Status, M, S, Cloud, livePred, Lines, OCR, idxNow, lineView, LL, saveLine, OL, ouBase, ouLive, get Model() { return Model; }, get prelim() { return prelim; }}; // for inspection from the browser console
 (async () => {
   renderNav(); setTab(tab);
   await Store.open();
   Object.assign(S, await Store.kvGet("settings", {}));
   await Hist.load();
   (await Store.all("preds")).forEach(p => Preds.set(p.start, p));
-  OL.load(await Store.kvGet("liveOnline", null));
+  OL.load(await Store.kvGet("liveOnline", null)); BL.load(await Store.kvGet("blend", null));
   (await Store.all("lines")).forEach(r => Lines.set(r.t, r)); LL.fit(); OCR.rects = {line: null, cd: null, price: null, over: null, under: null, ...(await Store.kvGet("ocrRects", {}))}; OCR.fmt = await Store.kvGet("oddsFmt", "auto");
   Model = await Store.kvGet("model", null);
   await Cloud.init();
@@ -1886,7 +1950,7 @@ window.__btc = {parseOdds, refPrice, pxLag, Preds, Status, M, S, Cloud, livePred
   setInterval(() => { const cut = Math.floor(now()) - 1, add = M.sec1.filter(b => b.t > lastSec && b.t < cut).map(b => ({t: b.t, p: b.c})); if (add.length) { lastSec = add[add.length - 1].t; Store.putMany("secs", add).catch(() => {}); } }, 10000);
   setInterval(() => Store.prune("secs", Math.floor(now()) - 3 * 86400).catch(() => {}), 3600000);
   bootAt = now(); heartbeat(loop, 250);
-  setInterval(() => { if (!document.hidden) renderLive(); }, 500); setInterval(() => { if (!document.hidden && tab === "Underdog") { renderUnderdog(); drawOcrPreview(); } }, 1000); setInterval(() => { if (tab === "Live" && !document.hidden) renderLiveSlow(); }, 2000); renderLiveSlow();
+  setInterval(() => { if (!document.hidden) keepScroll(renderLive); }, 500); setInterval(() => { if (!document.hidden && tab === "Underdog") { keepScroll(() => renderUnderdog()); drawOcrPreview(); } }, 1000); setInterval(() => { if (tab === "Live" && !document.hidden) keepScroll(renderLiveSlow); }, 2000); renderLiveSlow();
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderLive(); if (tab === "Live") renderLiveSlow(); } });
   addEventListener("resize", () => drawChart());
   await history(S.historyDays);
