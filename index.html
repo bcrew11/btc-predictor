@@ -346,7 +346,9 @@ const Cloud = {
 // ======================================================================
 // settings
 // ======================================================================
-const S = {lockOffset: 5, prelimEvery: 5, official: "ensemble", strict: false, historyDays: 30, staleAfter: 10, delay: 0};
+const S = {lockOffset: 5, prelimEvery: 5, official: "ensemble", strict: false, historyDays: 30, staleAfter: 10, delay: 0, lockMode: "line"};
+// lockMode "line": lock the official call the moment the round's Underdog line is known (it is set at the round start);
+// lockMode "before": lock lockOffset seconds before the round, as a pure start-to-end research call.
 // Interval n is labelled by its 5-minute mark t, but prices are read at t + delay (seconds; negative = earlier).
 const anc = t => t + S.delay;
 const aMin = (t, d = S.delay) => Math.floor((t + d) / 60) * 60;       // minute boundary at or before the anchor (for 1-minute candles)
@@ -745,6 +747,7 @@ async function lineTick() {
     if (!r.win && t >= rt + 12) { const w = buildWin(rt); if (w) { r.win = w; ch = true; } }
     if (!r.estL && LL.m && LL.m.adopted && t >= rt + Math.max(4, LL.m.off + 2)) { const v = LL.estimate(rt); if (fin(v)) { r.estL = roundStr(v); r.estLOff = LL.m.off; r.estLAt = t; ch = true; } }
     if (!r.evEst && t >= r.end + 2) { const a = idxAvg(r.end - 60, r.end); if (a) { r.evEst = roundStr(a.v); r.evEstN = a.n; ch = true; } }
+    if (ch && r.evEst) setTimeout(() => rescoreLine(rt), 3000);
     if (OCR.worker && OCR.rects.line && t >= rt && t < rt + 300 && !r.tracked) { r.tracked = 1; ch = true; } // screen reading ran during this round
     if (ch) await saveLine(r);
   }
@@ -985,8 +988,39 @@ async function lock(start) {
   Preds.set(start, rec); await Store.putMany("preds", [rec]);
   prelim = {...p, locked: true};
 }
+// ---- lock at the moment the Underdog line is set ----
+async function lineLock(t) {
+  const rt = lineStart(t); if (Preds.has(rt) || t < rt) return;
+  if (!bootAt || bootAt > rt + 30) return; // page opened mid-round: don't lock a round that's well under way
+  const r = Lines.get(rt) || {}, ocrOn = OCR.worker && OCR.active() && OCR.rects.line;
+  let lv = null;
+  if (r.obs) lv = {value: r.obs, status: r.obsSrc === "MANUAL" ? LS.MAN : LS.OCR};
+  else if (!ocrOn || t - rt >= 30) { const v = r.estL || r.est; if (v) lv = {value: v, status: LS.EST}; }
+  if (!lv) { if (t - rt > 90) { const rec = {start: rt, end: rt + 300, lockedAt: t, strategy: "line", dir: "NONE", prob: 0.5, status: "void", lockMode: "line", voidReason: "no line available within 90 s of the round start"}; rec.hash = lockHash(rec); Preds.set(rt, rec); await Store.putMany("preds", [rec]); } return; }
+  await lockAtLine(rt, lv);
+}
+async function lockAtLine(start, lv) {
+  if (Preds.has(start)) return;
+  const p = predictFor(start), t = now(), ix = idxNow(), lref = LL.live(), ref = fin(lref) ? lref : ix && ix.v;
+  let rec;
+  if (p.err || !fin(ref)) rec = {start, end: start + 300, lockedAt: t, strategy: "line", dir: "NONE", prob: 0.5, status: "void", voidReason: p.err || "no live reference price"};
+  else {
+    const sm = liveSample(+lv.value, ref, Math.max(1, start + 300 - t) / 60, p.x), mdl = Model && Model.live, pOver = mdl ? predLogit(mdl.logit, sm) : sm.p0;
+    rec = {start, end: start + 300, lockedAt: t, strategy: "line", dir: pOver > 0.5 ? "UP" : "DOWN", prob: Math.max(pOver, 1 - pOver), predClose: p.predClose, priceAtLock: p.price,
+      regime: p.regime, support: p.support, resistance: p.resistance, dataOk: p.dataOk, age: p.age, calls: Object.fromEntries(Object.entries(p.calls).map(([k, c]) => [k, {d: c.d, p: c.p}])),
+      x: p.x, ex: [`Locked when the line was set: ${F.usd(+lv.value)} (${lv.status}), reference ${F.usd(ref)} (${F.sg(ref - +lv.value)}), ${F.n((start + 300 - t), 0)} s left. ${mdl ? "Live model" : "Random-walk baseline"} P(Over) ${F.pct(pOver, 0)}.`, ...p.ex], status: "locked"};
+    Object.assign(rec, {lineAtLock: lv.value, lineSrcAtLock: lv.status, refAtLock: ref, pOverAtLock: pOver});
+  }
+  Object.assign(rec, {lockMode: "line", lockLag: t - start, delay: S.delay, aOpen: anc(start), aClose: anc(start + 300)});
+  rec.hash = lockHash(rec); Preds.set(start, rec); await Store.putMany("preds", [rec]);
+}
+async function rescoreLine(t) { // line-mode calls are scored on Over/Under; re-score when the line or closing value changes
+  const p = Preds.get(t); if (!p || p.lockMode !== "line" || p.status !== "scored" || p.dir === "NONE") return;
+  const o = lineOutcome(Lines.get(t) || {}); const c = o ? ((p.dir === "UP") === (o.ou === "OVER") ? 1 : 0) : null;
+  if (c !== p.correct || (o && o.ou) !== p.ou || (o && o.verified) !== p.ouVerified) await setOutcome(p, {correct: c, ou: o && o.ou, ouVerified: o && o.verified});
+}
 async function setOutcome(rec, fields) { // outcome fields only; locked fields are never rewritten
-  const out = {...rec}; for (const [k, v] of Object.entries(fields)) { if (LOCK_KEYS.includes(k) || ["delay", "aOpen", "aClose", "hash"].includes(k)) throw new Error("attempt to modify locked field " + k); out[k] = v; }
+  const out = {...rec}; for (const [k, v] of Object.entries(fields)) { if (LOCK_KEYS.includes(k) || ["delay", "aOpen", "aClose", "hash", "lockMode", "lineAtLock", "lineSrcAtLock", "refAtLock", "pOverAtLock", "lockLag"].includes(k)) throw new Error("attempt to modify locked field " + k); out[k] = v; }
   Preds.set(rec.start, out); await Store.putMany("preds", [out]);
 }
 async function processBoundaries() {
@@ -1000,7 +1034,9 @@ async function processBoundaries() {
 async function finalize(rec, op, cp, ct, how) {
   const actual = cp >= op ? "UP" : "DOWN", calls = {};
   for (const [k, c] of Object.entries(rec.calls || {})) calls[k] = c.d === actual ? 1 : 0;
-  await setOutcome(rec, {status: "scored", open: op, close: cp, closeTradeTime: ct, closeSrc: how, actual, move: cp - op, correct: rec.dir === actual ? 1 : 0, callsCorrect: calls, scoredAt: now()});
+  let correct = rec.dir === actual ? 1 : 0, extra = {};
+  if (rec.lockMode === "line") { const o = lineOutcome(Lines.get(rec.start) || {}); correct = o ? ((rec.dir === "UP") === (o.ou === "OVER") ? 1 : 0) : null; extra = {ou: o && o.ou, ouVerified: o && o.verified}; }
+  await setOutcome(rec, {status: "scored", open: op, close: cp, closeTradeTime: ct, closeSrc: how, actual, move: cp - op, correct, callsCorrect: calls, scoredAt: now(), ...extra});
 }
 async function recover() { // intervals missed while the tab was closed: exact boundary prices from 1-minute candle closes
   const t = now();
@@ -1048,13 +1084,14 @@ async function loop() {
   try {
     const t = now(), nb = nextStart(t);
     const cs = curStart(t);
-    if (!Preds.has(cs) && bootAt && bootAt < anc(cs) - S.lockOffset && t - anc(cs) < 300) {
+    if (S.lockMode === "line") await lineLock(t);
+    else if (!Preds.has(cs) && bootAt && bootAt < anc(cs) - S.lockOffset && t - anc(cs) < 300) {
       const rec = {start: cs, end: cs + 300, lockedAt: t, strategy: S.official, dir: "NONE", prob: 0.5, status: "void",
         voidReason: "missed: the page was paused (computer asleep or browser suspended the tab) when the prediction was due"};
       rec.hash = lockHash(rec); Preds.set(cs, rec); await Store.putMany("preds", [rec]);
     }
-    if (t >= anc(nb) - S.lockOffset && !Preds.has(nb)) await lock(nb);
-    else if (t - lastPrelim >= S.prelimEvery && t < anc(nb) - S.lockOffset) { lastPrelim = t; prelim = predictFor(nb); if (!prelim.err) { trail.push({s: nb, d: prelim.dir, p: prelim.prob}); while (trail.length > 120) trail.shift(); } }
+    if (S.lockMode !== "line" && t >= anc(nb) - S.lockOffset && !Preds.has(nb)) await lock(nb);
+    else if (t - lastPrelim >= S.prelimEvery && (S.lockMode === "line" || t < anc(nb) - S.lockOffset)) { lastPrelim = t; prelim = predictFor(nb); if (!prelim.err) { trail.push({s: nb, d: prelim.dir, p: prelim.prob}); while (trail.length > 120) trail.shift(); } }
     await processBoundaries();
     await liveCheckpoint();
     await lineTick(); OCR.tick();
@@ -1147,7 +1184,7 @@ function renderTop() {
   $("warn").innerHTML = html;
   const t = now(), nb = nextStart(t), left = anc(nb) - t, lk = left - S.lockOffset;
   $("cd").innerHTML = `<div class="cd"><div class="muted">Next interval ${F.hm(nb)}–${F.hm(nb + 300)}${S.delay ? ` (prices read at ${F.time(anc(nb))})` : ""} starts in</div><div class="cdt">${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")}</div>
-    <div class="bar"><div style="width:${(1 - left / 300) * 100}%"></div></div><div class="small" style="color:var(--gold);margin-top:6px">${lk > 0 ? `Prediction locks in ${Math.ceil(lk)}s` : "Prediction locked"}</div></div>`;
+    <div class="bar"><div style="width:${(1 - left / 300) * 100}%"></div></div><div class="small" style="color:var(--gold);margin-top:6px">${S.lockMode === "line" ? "Prediction locks when this round's Underdog line is set" : lk > 0 ? `Prediction locks in ${Math.ceil(lk)}s` : "Prediction locked"}</div></div>`;
   $("clock").textContent = new Date(t * 1000).toLocaleTimeString() + (clockOffset() ? " (exchange time)" : "");
 }
 function renderPred() {
@@ -1179,7 +1216,8 @@ function renderCur() {
       ${tr.length > 1 ? `<div class="trail">${tr.map(q => `<i class="${q.p >= 0.5 ? "up-bg" : "down-bg"}" style="opacity:${0.3 + Math.min(0.7, Math.abs(q.p - 0.5) * 2)}"></i>`).join("")}</div>` : ""}
       ${(c.live || []).length ? `<div class="small muted" style="margin-top:6px">Checkpoints: ${c.live.map(q => `${q.m}m ${F.pct(q.p ?? q.p0, 0)}`).join(" · ")}</div>` : ""}</div>` : "";
   $("cur").innerHTML = `<h3>Current interval ${F.hm(c.start)}–${F.hm(c.end)}</h3>
-    <div class="row" style="justify-content:space-between"><div class="mid ${c.dir === "UP" ? "up" : "down"}">${c.dir === "UP" ? "▲ UP" : "▼ DOWN"} <span class="small muted">${F.pct(c.prob)}</span></div>${win == null ? "" : `<span class="pill ${win ? "up-bg" : "down-bg"}">${win ? "currently winning" : "currently losing"}</span>`}</div>
+    ${c.lockMode === "line" ? `<div class="small muted" style="margin-bottom:4px">Locked ${F.time(c.lockedAt)} (${F.n(c.lockLag, 1)} s into the round) against line ${F.usd(+c.lineAtLock)} · ${esc(c.lineSrcAtLock || "")}</div>` : ""}
+    <div class="row" style="justify-content:space-between"><div class="mid ${c.dir === "UP" ? "up" : "down"}">${c.lockMode === "line" ? (c.dir === "UP" ? "▲ OVER" : "▼ UNDER") : c.dir === "UP" ? "▲ UP" : "▼ DOWN"} <span class="small muted">${F.pct(c.prob)}</span></div>${win == null ? "" : `<span class="pill ${win ? "up-bg" : "down-bg"}">${win ? "currently winning" : "currently losing"}</span>`}</div>
     ${liveHtml}
     <div class="kv" style="margin-top:8px"><div><label>Price to beat (open at ${F.time(c.aOpen ?? c.start)})</label><b>${F.usd(c.open)}</b></div><div><label>Now</label><b>${F.usd(px)}</b></div>
     <div><label>Move since open</label><b class="${cls(mv)}">${F.sg(mv)}</b></div><div><label>Predicted close</label><b>${F.usd(c.predClose)}</b></div></div>
@@ -1190,7 +1228,7 @@ function renderPerf() {
   const all = scored(), sc = all.filter(p => p.dataOk), c = sc.map(p => p.correct);
   if (!sc.length) { $("perf").innerHTML = `<h3>Live performance</h3><div class="empty">${all.length ? `${all.length} scored predictions were locked with incomplete data and are excluded (see Analytics).` : "No scored predictions yet. The first result arrives after one full interval."}</div>`; return; }
   const o = acc(c), s = streaks(c);
-  $("perf").innerHTML = `<h3>Live performance <span class="muted">${sc.length} scored</span></h3>
+  $("perf").innerHTML = `<h3>Live performance <span class="muted">${sc.length} scored</span></h3>${sc.some(p => p.lockMode === "line") ? '<div class="note" style="margin-top:-6px">Calls locked at the line are scored on Over/Under; "estimated" results firm up when you enter the closing value.</div>' : ""}
     <div class="row" style="gap:16px;margin-bottom:8px"><div class="price">${F.pct(o.acc)}</div><div class="small muted">95% CI ${F.pct(o.lo)}–${F.pct(o.hi)}<br>p vs 50%: ${F.p(o.p)}</div><div class="price ${s.cur >= 0 ? "up" : "down"}" style="margin-left:auto;font-size:22px">${s.cur >= 0 ? "W" + s.cur : "L" + -s.cur}</div></div>
     <table><tr><th>Last</th><th>n</th><th>Accuracy</th><th>95% CI</th></tr>${[10, 25, 50, 100, 500].map(k => { const a = acc(c.slice(-k)); return `<tr><td>${k}</td><td>${a.n}</td><td class="${a.acc > 0.5 ? "up" : a.acc < 0.5 ? "down" : ""}">${F.pct(a.acc)}</td><td class="muted">${F.pct(a.lo, 0)}–${F.pct(a.hi, 0)}</td></tr>`; }).join("")}</table>
     ${o.n < 400 ? `<div class="note">With ${o.n} results the 95% interval is about ±${(98 / Math.sqrt(o.n)).toFixed(0)} points: too wide to separate skill from luck.</div>` : ""}`;
@@ -1328,7 +1366,8 @@ function bindAnalytics() {
 function renderSettings() {
   const m = Model, el = $("p-Settings"), cnt = Hist.map.size, first = Math.min(...Hist.map.keys()), last = Math.max(...Hist.map.keys());
   el.innerHTML = `<h2>Settings</h2><div class="g2"><div class="card"><h3>Prediction timing</h3><div class="form">
-    <label>Lock prediction (seconds before the interval)<input type="number" id="s-lock" min="1" max="60" value="${S.lockOffset}"></label>
+    <label>Lock the official prediction<select id="s-mode"><option value="line" ${S.lockMode === "line" ? "selected" : ""}>When the Underdog line is set (round start)</option><option value="before" ${S.lockMode === "before" ? "selected" : ""}>Before the round (research mode)</option></select></label>
+    <label>Seconds before the round (research mode)<input type="number" id="s-lock" min="1" max="60" value="${S.lockOffset}"></label>
     <label>Preliminary prediction every (seconds)<input type="number" id="s-pre" min="1" max="60" value="${S.prelimEvery}"></label>
     <label>Official strategy<select id="s-off">${STRATS.map(k => `<option value="${k}" ${k === S.official ? "selected" : ""}>${lab(k)}</option>`).join("")}</select></label>
     <label>Price history to keep (days)<input type="number" id="s-days" min="3" max="120" value="${S.historyDays}"></label>
@@ -1349,7 +1388,7 @@ function renderSettings() {
     <div class="card"><h3>Stored data</h3><div class="kv"><div><label>1-minute candles</label><b>${cnt.toLocaleString()}</b></div><div><label>Range</label><b>${cnt ? F.day(first) + "–" + F.day(last) : "—"}</b></div><div><label>History source</label><b>${esc(histSource || "—")}</b></div><div><label>Storage</label><b>${Store.ok ? "IndexedDB (this browser)" : "memory only"}</b></div></div>
     <div class="note">Data lives in this browser for this file. Use Analytics → Back up data to keep a copy. Order-book and sub-minute data are never back-filled or simulated.</div></div>
     <div class="card"><h3>Data sources</h3><table><tr><th>Source</th><th>Status</th><th>Last msg</th><th>Reconnects</th><th>Last error</th></tr>${Object.entries(M.src).map(([n, s]) => `<tr><td>${n}</td><td class="${s.connected ? "up" : "down"}">${s.connected ? "connected" : "down"}</td><td>${s.last ? Math.round(Date.now() / 1000 - s.last) + "s ago" : "—"}</td><td>${s.reconnects}</td><td class="small muted">${esc(s.err || "")}</td></tr>`).join("")}</table></div></div>`;
-  $("s-save").onclick = async () => { S.lockOffset = Math.min(60, Math.max(1, +$("s-lock").value)); S.prelimEvery = Math.min(60, Math.max(1, +$("s-pre").value)); S.official = $("s-off").value;
+  $("s-save").onclick = async () => { S.lockMode = $("s-mode").value; S.lockOffset = Math.min(60, Math.max(1, +$("s-lock").value)); S.prelimEvery = Math.min(60, Math.max(1, +$("s-pre").value)); S.official = $("s-off").value;
     S.historyDays = Math.min(120, Math.max(3, +$("s-days").value)); S.staleAfter = Math.min(120, Math.max(3, +$("s-stale").value)); const st = $("s-strict").checked;
     const dl = Math.round(Math.min(150, Math.max(-150, +$("s-delay").value || 0)) * 10) / 10, ch = st !== S.strict || dl !== S.delay; S.strict = st; S.delay = dl;
     await Store.kvSet("settings", {...S}); $("s-msg").textContent = "Saved." + (ch ? " Retraining for the new timing…" : ""); if (ch) { prelim = null; train(); } };
@@ -1398,7 +1437,7 @@ async function saveManual(t, lv, ev) {
   if (lv) { const c = centsStr(toCents(lv)); if (r.obsSrc === "OCR" && r.obs !== c) { r.corrected = true; r.ocrValue = r.obs; } Object.assign(r, {obs: c, obsSrc: "MANUAL", obsAt: r.obsAt ?? now(), manualAt: now()}); }
   if (ev) Object.assign(r, {ev: centsStr(toCents(ev)), evAt: now()});
   if (!r.win && now() >= t + 12) { const w = buildWin(t); if (w) r.win = w; }
-  await saveLine(r); return `Saved for ${F.hm(t)}–${F.hm(t + 300)}.`;
+  await saveLine(r); await rescoreLine(t); return `Saved for ${F.hm(t)}–${F.hm(t + 300)}.`;
 }
 let quickRound = null;
 function renderQuick() { // built once; only the round list and the summary refresh, so typing isn't interrupted
