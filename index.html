@@ -838,7 +838,7 @@ function lineOutcome(r) { // Over iff expiration value > line (equal -> Under)
 // ---- screen reading (your own Underdog window, shared with your permission) ----
 const OCR = {
   stream: null, track: null, cap: null, video: null, worker: null, worker2: null, rects: {line: null, cd: null, price: null, over: null, under: null}, busy: false, last: 0, reads: [], log: [],
-  odds: {over: null, under: null}, livePx: null, pxLog: [], fmt: "auto",
+  odds: {over: null, under: null}, oddsPrev: {}, oddsDiag: {}, livePx: null, pxLog: [], fmt: "auto",
   lastText: "", lastConf: 0, lastAccepted: null, err: null, cd: null, mode: null, minConf: 60, need: 3,
   async loadLib() { if (window.Tesseract) return; await new Promise((res, rej) => { const sc = document.createElement("script");
     sc.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"; sc.onload = res; sc.onerror = () => rej(new Error("Could not load the OCR library from cdn.jsdelivr.net")); document.head.appendChild(sc); }); },
@@ -863,32 +863,43 @@ const OCR = {
     const [W, H] = this.dims(fr), sw = r.w * W, sh = r.h * H, k = Math.max(1, 64 / sh), c = document.createElement("canvas");
     c.width = Math.max(1, Math.round(sw * k)); c.height = Math.max(1, Math.round(sh * k)); const g = c.getContext("2d");
     g.drawImage(fr, r.x * W, r.y * H, sw, sh, 0, 0, c.width, c.height);
-    const im = g.getImageData(0, 0, c.width, c.height), d = im.data; let sum = 0;
-    for (let i = 0; i < d.length; i += 4) { const y = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; d[i] = y; sum += y; }
-    const mean = sum / (d.length / 4), dark = mean < 128;
-    for (let i = 0; i < d.length; i += 4) { let v = d[i] > mean ? 255 : 0; if (dark) v = 255 - v; d[i] = d[i + 1] = d[i + 2] = v; }
+    const im = g.getImageData(0, 0, c.width, c.height), d = im.data, hist = new Array(256).fill(0), N = d.length / 4;
+    for (let i = 0; i < d.length; i += 4) { const y = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]); d[i] = y; hist[y]++; }
+    let sumAll = 0; for (let i = 0; i < 256; i++) sumAll += i * hist[i];
+    let wB = 0, sB = 0, best = -1, th = 127; for (let i = 0; i < 256; i++) { wB += hist[i]; if (!wB) continue; const wF = N - wB; if (!wF) break; sB += i * hist[i];
+      const mB = sB / wB, mF = (sumAll - sB) / wF, between = wB * wF * (mB - mF) ** 2; if (between > best) { best = between; th = i; } }   // Otsu threshold
+    let bright = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > th) bright++;
+    const invert = bright < N / 2;                                  // background = the majority; make it white, text black
+    for (let i = 0; i < d.length; i += 4) { let v = d[i] > th ? 255 : 0; if (invert) v = 255 - v; d[i] = d[i + 1] = d[i + 2] = v; }
     g.putImageData(im, 0, 0); const {data} = await (w || this.worker).recognize(c); return {text: (data.text || "").trim(), conf: data.confidence || 0, canvas: c};
   },
   async tick() {
-    const R_ = this.rects; if (!this.worker || !this.active() || !(R_.line || R_.price || R_.over || R_.under) || this.busy || Date.now() - this.last < 1000) return;
+    const R_ = this.rects; if (!this.worker || !this.active() || !(R_.line || R_.price || R_.over || R_.under) || this.busy || Date.now() - this.last < 700) return;
     this.busy = true; this.last = Date.now();
     try {
       const fr = await this.frame(), t0 = now();
       if (this.rects.cd) { const c = await this.read(fr, this.rects.cd), m = /(\d{1,2}):(\d{2})/.exec(c.text); this.cd = m ? {rem: +m[1] * 60 + +m[2], at: t0, text: c.text} : {rem: null, at: t0, text: c.text}; }
       const w2 = this.worker2 || this.worker;
+      const side2 = (async () => {     // live price + odds on the second worker, in parallel with the line read
       if (R_.price) { const o = await this.read(fr, R_.price, w2), v = parsePrice(o.text), ref = idxNow();
         if (v && o.conf >= this.minConf && (!ref || Math.abs(+v / ref.v - 1) <= 0.03)) { this.livePx = {v: +v, at: t0, conf: o.conf, text: o.text}; const ix = sampleAt(Math.floor(t0)); this.pxLog.push({t: t0, v: +v}); if (this.pxLog.length > 900) this.pxLog.shift(); }
         else this.livePxText = o.text; }
-      for (const side of ["over", "under"]) if (R_[side]) { const o = await this.read(fr, R_[side], w2), q = parseOdds(o.text, this.fmt); this.oddsText = {...(this.oddsText || {}), [side]: o.text};
-        if (q && o.conf >= this.minConf) this.odds[side] = {...q, at: t0, conf: o.conf}; }
-      if (!R_.line) return;
+      for (const side of ["over", "under"]) if (R_[side]) { const o = await this.read(fr, R_[side], w2), q = parseOdds(o.text, this.fmt), prev = this.oddsPrev[side];
+        this.oddsDiag[side] = {text: o.text, conf: o.conf, at: t0, why: !q ? "no odds pattern found in the text" : null};
+        // accept a clear read at once, a fuzzier one when it repeats
+        if (q && (o.conf >= 70 || (o.conf >= 30 && prev && prev.raw === q.raw))) { this.odds[side] = {...q, at: t0, conf: o.conf}; this.oddsDiag[side].why = "ok"; }
+        else if (q) this.oddsDiag[side].why = `low confidence (${Math.round(o.conf)}), waiting for a repeat`;
+        this.oddsPrev[side] = q; }
+      })();
+      if (!R_.line) { await side2; return; }
       const o = await this.read(fr, this.rects.line); this.lastText = o.text; this.lastConf = o.conf; this.lastCanvas = o.canvas;
       const m = /\$?\s*(\d{1,3}(?:,\d{3})+|\d{4,7})\.(\d{2})(?!\d)/.exec(o.text.replace(/\s+/g, ""));
-      if (!m) { this.reads = []; return; }
+      if (!m) { this.reads = []; await side2; return; }
       const v = `${m[1].replace(/,/g, "")}.${m[2]}`, ref = idxNow();
-      if (ref && Math.abs(+v / ref.v - 1) > 0.03) { this.note(`ignored ${v}: more than 3% from the index estimate`); this.reads = []; return; }
+      if (ref && Math.abs(+v / ref.v - 1) > 0.03) { this.note(`ignored ${v}: more than 3% from the index estimate`); this.reads = []; await side2; return; }
       this.reads.push({v, conf: o.conf, at: t0}); this.reads = this.reads.slice(-this.need);
       if (this.reads.length === this.need && this.reads.every(x => x.v === v) && Math.min(...this.reads.map(x => x.conf)) >= this.minConf) await this.accept(v, Math.min(...this.reads.map(x => x.conf)), t0);
+      await side2;
     } catch (e) { this.err = "OCR: " + (e.message || e); } finally { this.busy = false; }
   },
   roundFor(t) { // prefer the round implied by Underdog's own countdown, if that area is being read
@@ -1391,7 +1402,7 @@ function parsePrice(text) { const m = /\$?\s*(\d{1,3}(?:,\d{3})+|\d{4,7})\.(\d{2
 // Odds as shown on screen -> decimal payout (incl. stake) and implied probability. Formats: American (+120/-150),
 // multiplier/decimal (1.85x), cents (52¢), percent (52%).
 function parseOdds(text, fmt) {
-  const t = String(text).replace(/\s+/g, ""); let m, kind, dec;
+  const t = String(text).replace(/\s+/g, "").replace(/[−–—‒]/g, "-").replace(/[×X]/g, "x").replace(/(\d),(\d{1,3})x/g, "$1.$2x").replace(/[cC](?=$)/, "¢"); let m, kind, dec;
   const tryA = () => (m = /([+-])(\d{3,5})(?!\d)/.exec(t)) && (kind = "american", dec = m[1] === "+" ? 1 + +m[2] / 100 : 1 + 100 / +m[2]);
   const tryX = () => (m = /(\d{1,2}(?:\.\d{1,3})?)x/i.exec(t)) && (kind = "multiplier", dec = +m[1]);
   const tryC = () => (m = /(\d{1,2})¢/.exec(t)) && (kind = "cents", dec = 100 / +m[1]);
@@ -1431,6 +1442,8 @@ function renderOdds() {
       <td class="${fin(p) && fin(mk) ? (p > mk ? "up" : "down") : ""}">${fin(p) && fin(mk) ? F.sg((p - mk) * 100, 1) : "—"}</td><td class="${ev > 0 ? "up" : ev < 0 ? "down" : ""}">${fin(ev) ? F.sg(ev, 3) : "—"}</td></tr>`; };
   el.innerHTML = `<h3>Live odds <span class="muted">round ${F.hm(rt)} CT</span></h3>
     <table><tr><th></th><th>Underdog</th><th>Market</th><th>Model</th><th>Fair odds</th><th>Edge (pts)</th><th>EV / $1</th></tr>${row("over", O)}${row("under", U)}</table>
+    <div class="small muted" style="margin-top:4px">${["over", "under"].map(sd => { const dg = OCR.oddsDiag[sd]; return !OCR.rects[sd] ? `${sd}: no box` : !dg ? `${sd}: waiting for first read` :
+      `${sd} box reads “${esc(dg.text || "")}” ${F.n(t - dg.at, 0)} s ago${dg.why && dg.why !== "ok" ? ` · ${esc(dg.why)}` : ""}`; }).join("<br>")}</div>
     <div class="note">Market % is the odds' implied probability${nv ? `, with Underdog's margin (${F.pct(nv - 1, 1)}) removed` : ""}. Model uses line ${F.usd(lv.value != null ? +lv.value : null)} (${lv.status.split(" — ")[0]}) and ${rp ? esc(rp.src) : "no reference price"}. Estimates for research, not betting advice.</div>`;
   if (fO || fU) { const last = M.oddsLog[M.oddsLog.length - 1]; if (!last || t - last.t >= 5) { M.oddsLog.push({t: Math.round(t), o: fO ? r2(O.impl) : null, u: fU ? r2(U.impl) : null, m: ou ? r2(ou.p) : null, px: rp ? r2(rp.v) : null}); if (M.oddsLog.length > 2000) M.oddsLog.splice(0, 200); } }
 }
