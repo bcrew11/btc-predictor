@@ -864,7 +864,7 @@ const PT = {
   on: false, start: 1000, bal: 1000, peak: 1000, maxDD: 0, trades: [], cells: {}, updatedAt: 0, lastAt: 0, volRef: null, day: null, run: 1, runAt: 0, runs: [],
   // Risk rules (see the Paper tab's "How stakes are sized"): edge is judged on a probability pulled part-way back toward the market's,
   // low-payout favorites are skipped, stakes shrink when volatility is above normal or the balance is in a drawdown, and every cap is applied last.
-  cfg: {minEdge: 0.03, kelly: 0.25, maxPct: 0.02, perRound: 3, gap: 30, minMult: 1.5, haircut: 0.25, roundPct: 0.03, ddStop: 0.25, dayLoss: 0.05},
+  cfg: {minEdge: 0.03, kelly: 0.25, maxPct: 0.02, perRound: 3, gap: 30, minMult: 1.5, haircut: 0.25, roundPct: 0.03, ddStop: 0, dayLoss: 0, ddScale: 0.5, v: 2}, // stops off by default: it runs indefinitely and a run ends only when the money runs out
   // how much of the model's disagreement with the market to distrust: the rule's haircut, plus more while few rounds have been scored
   shrink() { return Math.min(0.9, this.cfg.haircut + 0.25 * 50 / (50 + (BL.rounds || 0))); },
   pAdj(pc, pk) { return fin(pk) ? pk + (1 - this.shrink()) * (pc - pk) : pc; },
@@ -898,7 +898,7 @@ const PT = {
     if (mine.length && t - mine[mine.length - 1].at < C.gap) return {why: `spacing: next trade allowed ${Math.ceil(C.gap - (t - mine[mine.length - 1].at))} s from now`};
     const rUsed = mine.reduce((a, q) => a + q.stake, 0), rLeft = C.roundPct > 0 ? C.roundPct * this.bal - rUsed : Infinity;
     // Kelly on the cautious probability, then: memory verdict, volatility (smaller when the market moves faster than usual), drawdown (smaller as losses grow)
-    const kel = Math.max(0, (sg.pa * sg.d - 1) / (sg.d - 1)) * C.kelly, mem = sg.j && !sg.j.explore ? sg.j.mult : 0.5, vm = this.volMult(ou.sig), dm = C.ddStop > 0 ? Math.max(0.25, 1 - dd / C.ddStop) : 1;
+    const kel = Math.max(0, (sg.pa * sg.d - 1) / (sg.d - 1)) * C.kelly, mem = sg.j && !sg.j.explore ? sg.j.mult : 0.5, vm = this.volMult(ou.sig), dm = C.ddScale > 0 ? Math.max(0.25, 1 - dd / C.ddScale) : 1;
     const raw = kel * this.bal * mem * vm * dm, cap = Math.min(C.maxPct * this.bal, rLeft), stake = Math.floor(Math.min(raw, cap) * 100) / 100; // caps applied last, so nothing can exceed them
     if (stake < 1 || stake > this.bal) return {why: stake > this.bal ? "balance too low" : rLeft < 1 ? `round risk limit reached (${F.pct(C.roundPct, 0)} of balance)` : "stake under $1 after the risk rules"};
     const q = {id: `${rt}-${sec}`, rt, sec, at: t, side: sg.side, dec: sg.d, raw: (sg.side === "over" ? O : U).raw, p: sg.p, pa: sg.pa, pm: ou.p, pk: mk.p, ev: sg.ev, evAdj: sg.evAdj, stake, k: sg.k, explore: !sg.j || sg.j.explore, run: this.run,
@@ -935,7 +935,8 @@ const PT = {
     const r = s.map(q => q.pnl / q.stake), m = n ? r.reduce((a, b) => a + b, 0) / n : 0, sd = n > 1 ? Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / (n - 1)) : null;
     return {n, pnl, staked: st, roi: st ? pnl / st : null, wins: s.filter(q => q.status === "won").length, meanR: m, ci: sd != null ? [m - 1.96 * sd / Math.sqrt(n), m + 1.96 * sd / Math.sqrt(n)] : null, open: this.cur().filter(q => q.status === "open").length}; },
   state() { return {on: this.on, start: this.start, bal: this.bal, peak: this.peak, maxDD: this.maxDD, trades: this.trades.slice(-1500), cells: this.cells, cfg: this.cfg, volRef: this.volRef, day: this.day, run: this.run, runAt: this.runAt, runs: this.runs, updatedAt: this.updatedAt}; },
-  load(st) { if (st) Object.assign(this, {...st, cfg: {...this.cfg, ...(st.cfg || {})}}); },
+  load(st) { if (!st) return; const c = {...(st.cfg || {})}; if (!(c.v >= 2)) { c.ddStop = 0; c.dayLoss = 0; c.v = 2; } // older saves: turn the stops off (new default)
+    Object.assign(this, {...st, cfg: {...this.cfg, ...c}}); },
   async save() { this.updatedAt = Date.now(); await Store.kvSet("paper", this.state()); },
   async reset(start) { for (const q of this.cur()) if (q.status === "open") Object.assign(q, {status: "void", note: "run reset by you while open"}); await this.endRun("reset", start); }, // keeps the learned memory (cells)
 };
@@ -1635,14 +1636,14 @@ function renderPaper(full) {
           <label>Minimum payout (x)<input id="pt-mult" type="number" step="0.05" min="1.01" value="${C.minMult}"></label>
           <label>Caution haircut (% of edge vs market)<input id="pt-hair" type="number" step="5" min="0" max="90" value="${Math.round(C.haircut * 100)}"></label>
           <label>Max risk per round (% of balance)<input id="pt-round" type="number" step="0.5" min="0.1" value="${C.roundPct * 100}"></label>
-          <label>Drawdown stop (% below peak)<input id="pt-dd" type="number" step="1" min="0" value="${C.ddStop * 100}"></label>
-          <label>Daily loss limit (%)<input id="pt-day" type="number" step="1" min="0" value="${C.dayLoss * 100}"></label></div>
+          <label>Drawdown stop (% below peak, 0 = off)<input id="pt-dd" type="number" step="1" min="0" value="${C.ddStop * 100}"></label>
+          <label>Daily loss limit (%, 0 = off)<input id="pt-day" type="number" step="1" min="0" value="${C.dayLoss * 100}"></label></div>
         <details class="small muted" style="margin-top:6px"><summary>How stakes are sized</summary>
           <p>1. <b>Edge after a caution haircut.</b> The bot's probability is pulled part-way back toward the probability in Underdog's odds (the haircut, plus extra while fewer projections have been scored) and the trade still needs the minimum EV. Kelly sizing with an estimated probability overbets; shrinking it is the standard fix (Baker &amp; McHale 2013).</p>
           <p>2. <b>No heavy favorites.</b> A side paying under the minimum payout is skipped (1.50x = risk $2 to win $1). At low multipliers a 2–3 point probability error wipes out the edge, and favorites are where a small win costs a big stake.</p>
           <p>3. <b>Fractional Kelly.</b> Kelly fraction (default ¼) keeps most of the growth with much smaller swings (MacLean, Thorp &amp; Ziemba 2010).</p>
           <p>4. <b>Volatility scaling.</b> When BTC is moving faster than its ~3-hour average, stakes shrink in proportion (down to ¼) (Moreira &amp; Muir 2017).</p>
-          <p>5. <b>Drawdown control.</b> Stakes shrink in a straight line as the balance falls below its peak and stop at the drawdown stop (Grossman &amp; Zhou 1993); trading also pauses for the rest of the day after the daily loss limit.</p>
+          <p>5. <b>Drawdown control.</b> Stakes shrink in a straight line as the balance falls below its peak (to ¼ size at 50% down) (Grossman &amp; Zhou 1993). Optional: a drawdown stop that ends the run, and a daily loss limit that pauses until tomorrow; both are off by default so the bot keeps running.</p>
           <p>6. <b>Hard caps last.</b> No single stake above the max stake %, and no more than the max risk per round across all trades in one round.</p></details>
         <div class="row"><button id="pt-save">Save rules</button><button id="pt-csv">Export trades CSV</button><span class="small muted" id="pt-msg"></span></div></div>
       <div id="pt-live" style="display:flex;flex-direction:column;gap:12px"></div>`;
@@ -1674,7 +1675,7 @@ function renderPaper(full) {
       <div class="stat"><label>Status</label><b style="font-size:15px">${PT.on ? '<span class="up">Running</span>' : '<span class="muted">Stopped</span>'}</b><small>${P && P.act ? esc(P.act.why) : P && P.gate && !P.gate.ok ? esc(P.gate.why) : PT.on ? "waiting for the next 5-second projection" : "start it above"}</small></div></div>
     <div class="card" id="pt-runs"><h3>Runs <span class="muted small">${R.length} finished · ${busts} ended by losses · current run #${PT.run}</span></h3>
       <div class="scroll"><table><tr><th>Run</th><th>Started</th><th>Ended</th><th>Trades</th><th>Won</th><th>Staked</th><th>P&amp;L</th><th>Return on stakes</th><th>Balance</th><th>Max drawdown</th><th>How it ended</th></tr>${runRow(cur, true)}${rAll.map(r => runRow(r)).join("")}</table></div>
-      <div class="note">A run ends when the balance is too low for a minimum trade or it hits the drawdown stop (once its open trades settle). It is recorded here and a new run starts at $1,000. What the bot has learned (memory and projection weights) carries over to every new run.</div></div>
+      <div class="note">A run ends when the balance is too low for a minimum trade (or at the drawdown stop, if you turn one on), once its open trades settle. It is recorded here and a new run starts at $1,000. What the bot has learned (memory and projection weights) carries over to every new run.</div></div>
     <div class="g2"><div class="card"><h3>Balance after each settled trade (run #${PT.run})</h3>${curve.length > 1 ? lineSVG([{c: "#f0b90b", n: "balance", pts: curve}], {h: 200, ref: PT.start, yf: v => "$" + v.toFixed(0), xf: v => `trade ${v}`, w: 620}) : '<div class="empty">No settled trades yet.</div>'}
         ${st.ci && st.ci[0] > 0 ? '<div class="note up">Average return per trade is above zero at 95% confidence.</div>' : st.n >= 2 ? '<div class="note">Not yet distinguishable from luck: the 95% interval for return per trade still includes zero.</div>' : ""}</div>
       <div class="card"><h3>What the bot has learned (strategy memory)</h3><div class="scroll"><table><tr><th>Edge</th><th>Time left</th><th>Rounds</th><th>Spots</th><th>Return / $1</th><th>Win</th><th>Paper trades</th><th>Paper P&amp;L</th><th>Policy</th></tr>${cellRows || '<tr><td colspan="9" class="muted">Fills in as rounds settle with odds on screen.</td></tr>'}</table></div>
