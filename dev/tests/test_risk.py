@@ -61,6 +61,6 @@ async def main():
         await pg.screenshot(path="/tmp/sweep/paper_runs.png", full_page=True)
         await pg.fill("#pt-mult", "1.8"); await pg.click("#pt-save"); await pg.wait_for_timeout(300); assert await pg.evaluate("__btc.PT.cfg.minMult") == 1.8
         await pg.reload(); await pg.wait_for_timeout(2000)
-        r3 = await pg.evaluate("({runs: __btc.PT.runs.length, run: __btc.PT.run, mult: __btc.PT.cfg.minMult, all: __btc.PT.trades.length})"); print("after reload:", r3); assert r3["runs"] == 2 and r3["run"] == 3 and r3["mult"] == 1.8 and r3["all"] >= 3
+        r3 = await pg.evaluate("({runs: __btc.PT.runs.length, run: __btc.PT.run, mult: __btc.PT.cfg.minMult, all: __btc.PT.trades.length})"); print("after reload:", r3); assert await pg.input_value("#pt-mult") == "1.8", "rules boxes must show the saved values after a reload (opened straight on the Paper tab)"; assert r3["runs"] == 2 and r3["run"] == 3 and r3["mult"] == 1.8 and r3["all"] >= 3
         print("errors:", errs); assert not errs; await b.close(); print("PASS")
 asyncio.run(main())
