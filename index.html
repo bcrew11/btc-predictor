@@ -66,6 +66,9 @@ tr.click{cursor:pointer}tr.click:hover td{background:var(--panel2)}tr.sel td{bac
 .form label{display:flex;flex-direction:column;gap:4px;color:var(--muted);font-size:11.5px}.form label.chk{flex-direction:row;align-items:center;color:var(--txt)}
 input,select{background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font:inherit}
 .prog{position:relative;flex:1;min-width:200px;height:22px;background:var(--bg);border:1px solid var(--line);border-radius:6px;overflow:hidden}.prog div{height:100%;background:rgba(90,169,255,.35)}.prog span{position:absolute;left:8px;top:2px;font-size:11px}
+.badge{font-size:10px;font-weight:700;letter-spacing:.05em;padding:2px 7px;border-radius:4px;white-space:nowrap}
+.b-ok{background:rgba(22,199,132,.18);color:var(--up)}.b-est{background:rgba(240,185,11,.18);color:var(--gold)}.b-ocr{background:rgba(90,169,255,.18);color:var(--accent)}.b-man{background:rgba(179,127,235,.2);color:#cfa8ff}.b-bad{background:rgba(234,57,67,.18);color:var(--down)}
+#ocr-wrap{position:relative;width:100%;max-width:900px}#ocr-prev{width:100%;border:1px solid var(--line);border-radius:6px;cursor:crosshair;background:#000}
 .trail{display:flex;gap:2px;margin-top:8px;height:8px}.trail i{flex:1;border-radius:1px}
 svg text{font-family:var(--mono)}
 </style>
@@ -83,7 +86,7 @@ svg text{font-family:var(--mono)}
   <div id="warn"></div>
   <div class="gmain">
     <div class="card"><div class="tf" id="tfs"></div><canvas id="chart"></canvas></div>
-    <div class="side"><div class="card" id="cd"></div><div class="card" id="cur"></div></div>
+    <div class="side"><div class="card" id="uline" style="border-color:#6d4bb5"></div><div class="card" id="cd"></div><div class="card" id="cur"></div></div>
   </div>
   <div class="g3"><div class="card" id="pred"></div><div class="card" id="perf"></div><div class="card" id="recent"></div></div>
   <div class="g3"><div class="card" id="strats"></div><div class="card" id="inds"></div><div class="card" id="book"></div></div>
@@ -108,6 +111,7 @@ svg text{font-family:var(--mono)}
   <div id="bt-out"></div>
 </section>
 
+<section class="page" id="p-Underdog"></section>
 <section class="page" id="p-Settings"></section>
 </div>
 
@@ -119,15 +123,16 @@ svg text{font-family:var(--mono)}
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fin = v => v != null && isFinite(v);
+const TZ = "America/Chicago"; // all times stored as UTC unix seconds; displayed in Central Time
 const F = {
   usd: (v, d = 2) => fin(v) ? "$" + Number(v).toLocaleString("en-US", {minimumFractionDigits: d, maximumFractionDigits: d}) : "—",
   n: (v, d = 2) => fin(v) ? Number(v).toFixed(d) : "—",
   pct: (v, d = 1) => fin(v) ? (v * 100).toFixed(d) + "%" : "—",
   sg: (v, d = 2) => fin(v) ? (v >= 0 ? "+" : "") + Number(v).toFixed(d) : "—",
-  time: t => fin(t) ? new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}) : "—",
-  hm: t => fin(t) ? new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) : "—",
-  dt: t => fin(t) ? new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "—",
-  day: t => fin(t) ? new Date(t * 1000).toLocaleDateString([], {month: "short", day: "numeric"}) : "—",
+  time: t => fin(t) ? new Date(t * 1000).toLocaleTimeString("en-US", {hour: "numeric", minute: "2-digit", second: "2-digit", timeZone: TZ}) : "—",
+  hm: t => fin(t) ? new Date(t * 1000).toLocaleTimeString("en-US", {hour: "numeric", minute: "2-digit", timeZone: TZ}) : "—",
+  dt: t => fin(t) ? new Date(t * 1000).toLocaleString("en-US", {month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: TZ}) : "—",
+  day: t => fin(t) ? new Date(t * 1000).toLocaleDateString("en-US", {month: "short", day: "numeric", timeZone: TZ}) : "—",
   p: v => !fin(v) ? "—" : v < 1e-4 ? "<0.0001" : v.toFixed(4),
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -172,13 +177,13 @@ function calTable(prob, corr) { const E = [0.5, 0.52, 0.54, 0.56, 0.58, 0.6, 0.6
 // storage (IndexedDB, with in-memory fallback)
 // ======================================================================
 const Store = {
-  db: null, mem: {candles: new Map(), preds: new Map(), kv: new Map(), secs: new Map()}, ok: false, err: null,
+  db: null, mem: {candles: new Map(), preds: new Map(), kv: new Map(), secs: new Map(), lines: new Map()}, ok: false, err: null,
   async open() {
     try {
-      this.db = await new Promise((res, rej) => { const r = indexedDB.open("btc5m", 2);
+      this.db = await new Promise((res, rej) => { const r = indexedDB.open("btc5m", 3);
         r.onupgradeneeded = () => { const d = r.result, have = [...d.objectStoreNames];
           if (!have.includes("candles")) d.createObjectStore("candles", {keyPath: "t"}); if (!have.includes("preds")) d.createObjectStore("preds", {keyPath: "start"});
-          if (!have.includes("kv")) d.createObjectStore("kv"); if (!have.includes("secs")) d.createObjectStore("secs", {keyPath: "t"}); };
+          if (!have.includes("kv")) d.createObjectStore("kv"); if (!have.includes("secs")) d.createObjectStore("secs", {keyPath: "t"}); if (!have.includes("lines")) d.createObjectStore("lines", {keyPath: "t"}); };
         r.onblocked = () => { $("warn").innerHTML = '<div class="warnbar">⚠ Another tab still has the older version of this app open. Close that tab and this page will start automatically.</div>'; };
         r.onsuccess = () => { r.result.onversionchange = () => r.result.close(); res(r.result); }; r.onerror = () => rej(r.error); });
       this.ok = true;
@@ -207,6 +212,10 @@ const b64e = s => { const b = new TextEncoder().encode(s); let o = ""; for (let 
 const b64d = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g, "")), c => c.charCodeAt(0)));
 const dayKey = t => new Date(t * 1000).toISOString().slice(0, 10);
 const RANK = {locked: 1, open: 2, scored: 3, void: 3};
+function mergeLine(a, b) { // union of fields; a manual line beats a screen-read one; the newest official EV entry wins
+  if (!a) return b; if (!b) return a; const r = {...a}; for (const [k, v] of Object.entries(b)) if (r[k] == null && v != null) r[k] = v;
+  const rk = x => x.obsSrc === "MANUAL" ? 2 : x.obs ? 1 : 0; if (rk(b) > rk(a)) Object.assign(r, {obs: b.obs, obsSrc: b.obsSrc, obsAt: b.obsAt, latency: b.latency, corrected: b.corrected, ocrValue: b.ocrValue ?? a.ocrValue});
+  if (b.ev && (!a.ev || (b.evAt || 0) > (a.evAt || 0))) Object.assign(r, {ev: b.ev, evAt: b.evAt}); return r; }
 const DATA_README = `# BTC 5-Minute Direction Lab: data
 
 Written automatically by the app (https://bcrew11.github.io/btc-predictor/). Plain JSON, so a future app or database can import it directly.
@@ -221,7 +230,7 @@ function mergeRec(a, b) { // never rewrites a locked prediction; first lock wins
   return (RANK[b.status] || 0) > (RANK[a.status] || 0) ? b : a;
 }
 const Cloud = {
-  cfg: null, applying: false, dirtyDays: new Set(), settingsDirty: false, modelDirty: false, shas: {},
+  cfg: null, applying: false, dirtyDays: new Set(), dirtyLineDays: new Set(), settingsDirty: false, modelDirty: false, shas: {},
   st: {state: "off", lastPush: null, lastPull: null, err: null, rejected: 0, files: 0},
   on() { return !!(this.cfg && this.cfg.repo && this.cfg.token); },
   async api(path, opts = {}) {
@@ -256,7 +265,7 @@ const Cloud = {
     const j = await r.json(); if (j.permissions && !j.permissions.push) throw new Error("The token can read the repo but not write to it (needs Contents: read and write).");
     this.st.private = j.private; this.st.state = "ok"; this.st.err = null;
   },
-  mark(store, rows) { if (this.applying) return; if (store === "preds") rows.forEach(r => this.dirtyDays.add(dayKey(r.start))); },
+  mark(store, rows) { if (this.applying) return; if (store === "preds") rows.forEach(r => this.dirtyDays.add(dayKey(r.start))); if (store === "lines") rows.forEach(r => this.dirtyLineDays.add(dayKey(r.t))); },
   markKv(k) { if (this.applying) return; if (k === "model") this.modelDirty = true; if (k === "settings" || k === "calib") { this.settingsDirty = true; Store.kvSet("settingsAt", Date.now()); } },
   async pull(full = false) {
     if (!this.on()) return;
@@ -281,6 +290,11 @@ const Cloud = {
       if (st && st.json.updatedAt > localAt) { Object.assign(S, st.json.settings || {}); await Store.kvSet("settings", {...S}); await Store.kvSet("calib", st.json.calib || []); await Store.kvSet("settingsAt", st.json.updatedAt); }
       else if (!st) this.settingsDirty = true;
     } finally { this.applying = false; }
+    const ll = await this.api("contents/lines") || [], lw = [];
+    for (const f of ll.filter(f => f.name.endsWith(".json"))) { const path = "lines/" + f.name; if (!full && this.shas[path] === f.sha) continue; const d = await this.get(path); if (!d) continue;
+      for (const r of d.json.rounds || []) { const cur = Lines.get(r.t), m = mergeLine(cur, r); if (JSON.stringify(m) !== JSON.stringify(cur)) { Lines.set(r.t, m); lw.push(m); } } }
+    this.applying = true; try { await Store.putMany("lines", lw); } finally { this.applying = false; }
+    const lineDays = new Set(ll.map(f => f.name.replace(".json", ""))); for (const r of Lines.values()) if (!lineDays.has(dayKey(r.t))) this.dirtyLineDays.add(dayKey(r.t));
     // anything local that the repo doesn't have yet
     const remoteDays = new Set(list.map(f => f.name.replace(".json", "")));
     for (const p of Preds.values()) if (!remoteDays.has(dayKey(p.start))) this.dirtyDays.add(dayKey(p.start));
@@ -314,6 +328,15 @@ const Cloud = {
       this.settingsDirty = false;
     }
     if (!(await this.api("contents/README.md"))) await this.put("README.md", DATA_README, "readme").catch(() => {});
+    for (const day of [...this.dirtyLineDays].sort()) {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const path = `lines/${day}.json`, remote = await this.get(path), byT = new Map((remote ? remote.json.rounds || [] : []).map(r => [r.t, r]));
+        let changed = !remote; for (const r of Lines.values()) { if (dayKey(r.t) !== day) continue; const m = mergeLine(byT.get(r.t), r); if (JSON.stringify(m) !== JSON.stringify(byT.get(r.t))) { byT.set(r.t, m); changed = true; } }
+        if (!remote) delete this.shas[path]; if (!changed) break;
+        try { await this.put(path, {version: 1, day, rounds: [...byT.values()].sort((a, b) => a.t - b.t)}, `underdog lines ${day}`); break; } catch (e) { if (e.status !== 409 && e.status !== 422) throw e; }
+      }
+      this.dirtyLineDays.delete(day);
+    }
     this.st.lastPush = Date.now(); this.st.state = "ok"; this.st.err = null;
   },
   async sync() { if (!this.on() || this.busy) return; this.busy = true; try { await this.pull(); await this.push(); } catch (e) { this.fail(e); } this.busy = false; },
@@ -341,7 +364,8 @@ function now() { return Date.now() / 1000 - clockOffset(); }
 function clockOffset() { // local clock minus exchange clock (median, includes ~network latency)
   if (M.clockOffsets.length < 20) return 0; const m = median(M.clockOffsets); return Math.abs(m) > 0.25 ? m : 0; }
 function fresh(n) { const s = M.src[n]; return !!(s && s.connected && Date.now() / 1000 - s.last <= S.staleAfter); }
-function onTicker(n, bid, ask, last) { const s = srcState(n); if (fin(+bid)) s.bid = +bid; if (fin(+ask)) s.ask = +ask; if (fin(+last) && s.price == null) s.price = +last; s.last = Date.now() / 1000; }
+const pos_ = v => v != null && v !== "" && fin(+v) && +v > 0;
+function onTicker(n, bid, ask, last) { const s = srcState(n); if (pos_(bid)) s.bid = +bid; if (pos_(ask)) s.ask = +ask; if (pos_(last) && s.price == null) s.price = +last; s.last = Date.now() / 1000; }
 function onTrade(n, t, p, q, side) {
   const s = srcState(n); s.price = p; s.last = Date.now() / 1000;
   if (!side && s.bid && s.ask) side = p >= s.ask ? "buy" : p <= s.bid ? "sell" : null;
@@ -387,7 +411,7 @@ function feed(name, url, onopen, onmsg) {
     try { ws = new WebSocket(url); } catch (e) { s.err = String(e); setTimeout(connect, backoff); return; }
     const wd = setInterval(() => { if (Date.now() - lastMsg > 30000) { s.err = "no messages for 30s"; try { ws.close(); } catch (e) {} } }, 5000);
     ws.onopen = () => { s.connected = true; s.err = null; onopen(ws); setTimeout(() => backoff = 1000, 60000); };
-    ws.onmessage = e => { lastMsg = Date.now(); s.msgs++; try { onmsg(JSON.parse(e.data)); } catch (err) { s.err = "parse: " + err; } };
+    ws.onmessage = e => { lastMsg = Date.now(); s.msgs++; try { onmsg(JSON.parse(e.data), ws); } catch (err) { s.err = "parse: " + err; } };
     ws.onerror = () => { s.err = s.err || "connection error"; };
     ws.onclose = () => { clearInterval(wd); s.connected = false; s.reconnects++; setTimeout(connect, backoff + Math.random() * 1000); backoff = Math.min(backoff * 2, 60000); };
   };
@@ -416,6 +440,17 @@ function startFeeds() {
         (d.bids || []).forEach(l => +l.qty > 0 ? bk.b.set(+l.price, +l.qty) : bk.b.delete(+l.price)); (d.asks || []).forEach(l => +l.qty > 0 ? bk.a.set(+l.price, +l.qty) : bk.a.delete(+l.price));
         const trim = (mp, desc) => { if (mp.size <= 25) return; const ks = [...mp.keys()].sort((x, y) => desc ? y - x : x - y); ks.slice(25).forEach(k => mp.delete(k)); };
         trim(bk.b, true); trim(bk.a, false); } bk.t = Date.now() / 1000; } });
+  // BRTI constituent exchanges (CME/CF list: Bitstamp, Coinbase, Gemini, itBit, Kraken, LMAX Digital, Bullish, Crypto.com).
+  // Public top-of-book from the ones with open WebSocket feeds; used only for the reference-index ESTIMATE.
+  feed("bitstamp", "wss://ws.bitstamp.net", ws => ws.send(JSON.stringify({event: "bts:subscribe", data: {channel: "order_book_btcusd"}})),
+    (m, ws) => { if (m.event === "data" && m.data && (m.data.bids || []).length && (m.data.asks || []).length) onTicker("bitstamp", m.data.bids[0][0], m.data.asks[0][0]);
+      else if (m.event === "bts:request_reconnect") ws.close(); });
+  feed("gemini", "wss://api.gemini.com/v1/marketdata/BTCUSD?top_of_book=true&bids=true&offers=true&trades=false", () => {},
+    m => { if (m.type === "update") for (const e of m.events || []) if (e.type === "change" && +e.remaining > 0) onTicker("gemini", e.side === "bid" ? e.price : null, e.side === "ask" ? e.price : null); });
+  feed("cryptocom", "wss://stream.crypto.com/exchange/v1/market",
+    ws => setTimeout(() => { try { ws.send(JSON.stringify({id: 1, method: "subscribe", params: {channels: ["book.BTC_USD.10"], book_subscription_type: "SNAPSHOT", book_update_frequency: 500}, nonce: Date.now()})); } catch (e) {} }, 1000),
+    (m, ws) => { if (m.method === "public/heartbeat") { ws.send(JSON.stringify({id: m.id, method: "public/respond-heartbeat"})); return; }
+      const d = m.result && m.result.data && m.result.data[0]; if (d && (d.bids || []).length && (d.asks || []).length) onTicker("cryptocom", d.bids[0][0], d.asks[0][0]); });
   feed("binance_us", "wss://stream.binance.us:9443/stream?streams=btcusd@trade/btcusd@bookTicker", () => {},
     m => { const d = m.data || m; if (d.e === "trade") onTrade("binance_us", d.T / 1000, +d.p, +d.q, d.m ? "sell" : "buy"); else if (d.b && d.a) onTicker("binance_us", d.b, d.a); });
 }
@@ -606,6 +641,121 @@ function platt(scores, corr) { // P(correct) = sigmoid(a + b|s|), Newton steps
   if (!fin(a) || !fin(b)) return null; if (b < 0) return [Math.min(a, 0), 0]; return [a, b];
 }
 const applyPlatt = (P, s) => P ? 1 / (1 + Math.exp(-(P[0] + P[1] * Math.abs(s)))) : 0.5;
+
+
+// ======================================================================
+// Underdog 5-minute Over/Under line
+// Research (Nadex Strike Event Contract filings, Nov 2026): one strike per 5-minute round, equal to the CF
+// real-time index value published immediately before the contract is issued (no rounding); expiration value =
+// simple average of the index over the 60 seconds before expiration; Over pays only if expiration value > strike
+// (Underdog: equal goes to Under). No public Underdog or Nadex feed exposes the line, so sources are:
+// screen reading of your own Underdog window, manual entry, and an ESTIMATE of the index from its constituents.
+// ======================================================================
+const LS = {VU: "VERIFIED — UNDERDOG", VN: "VERIFIED — NADEX", EST: "ESTIMATED — REFERENCE INDEX", OCR: "OCR — SCREEN READING", MAN: "MANUAL ENTRY", STALE: "STALE DATA", NA: "UNAVAILABLE"};
+const IDX_SRC = ["coinbase", "kraken", "bitstamp", "gemini", "cryptocom"];
+const medianAvg = a => { const s = [...a].sort((x, y) => x - y), n = s.length; return !n ? NaN : n % 2 ? s[n >> 1] : (s[n / 2 - 1] + s[n / 2]) / 2; };
+// exact decimal handling: dollar strings <-> integer cents (BigInt)
+const toCents = v => { if (v == null) return null; const m = /^(\d+)(?:\.(\d{1,2}))?$/.exec(String(v).replace(/[$,\s]/g, "")); return m ? BigInt(m[1]) * 100n + BigInt((m[2] || "").padEnd(2, "0")) : null; };
+const centsStr = c => c == null ? null : `${c / 100n}.${String(c % 100n).padStart(2, "0")}`;
+const roundStr = x => fin(x) ? centsStr(BigInt(Math.round(x * 100))) : null;
+M.idx = [];
+function idxNow() { const v = [], used = []; for (const n of IDX_SRC) if (fresh(n)) { const s = M.src[n]; if (s.bid && s.ask && s.ask > s.bid) { v.push((s.bid + s.ask) / 2); used.push(n); } }
+  return v.length ? {v: medianAvg(v), n: v.length, used} : null; }
+function idxTick() { const sec = Math.floor(now()), last = M.idx[M.idx.length - 1]; if (last && last.s === sec) return; const e = idxNow();
+  if (e) { M.idx.push({s: sec, v: e.v, n: e.n}); if (M.idx.length > 7200) M.idx.splice(0, 600); } }
+function idxAt(sec) { for (let i = M.idx.length - 1; i >= 0; i--) if (M.idx[i].s <= sec) return sec - M.idx[i].s <= 3 ? M.idx[i] : null; return null; }
+function idxAvg(lo, hi) { const v = M.idx.filter(x => x.s >= lo && x.s < hi).map(x => x.v); return v.length >= 30 ? {v: v.reduce((a, b) => a + b, 0) / v.length, n: v.length} : null; }
+const Lines = new Map();
+const lineStart = t => Math.floor(t / 300) * 300; // Underdog rounds: clock-aligned 5-minute windows
+async function saveLine(r) { r.updatedAt = Date.now(); Lines.set(r.t, r); await Store.putMany("lines", [r]); }
+function getLine(t) { return Lines.get(t) || {t, end: t + 300}; }
+function lineView(t) { // what the dashboard shows for round t
+  const r = Lines.get(t) || {t, end: t + 300}, live = idxNow();
+  if (r.obs) return {value: r.obs, status: r.obsSrc === "MANUAL" ? LS.MAN : LS.OCR, r};
+  if (r.est) return {value: r.est, status: live ? LS.EST : LS.STALE, r};
+  return {value: null, status: !live && M.idx.length ? LS.STALE : LS.NA, r};
+}
+async function lineTick() {
+  idxTick();
+  const t = now(), cs = lineStart(t);
+  for (const rt of [cs, cs - 300]) {
+    const r = getLine(rt); let ch = false;
+    if (!r.estByOff && t >= rt + 4) { // index value immediately before issuance; offsets kept to learn the exact timing
+      const by = {}; for (let o = -3; o <= 3; o++) { const x = idxAt(rt + o); if (x) by[o] = roundStr(x.v); }
+      if (Object.keys(by).length) { r.estByOff = by; r.est = by[-1] ?? by[0] ?? Object.values(by)[0]; r.estN = (idxAt(rt - 1) || {}).n; r.estAt = t; ch = true; }
+    }
+    if (!r.evEst && t >= r.end + 2) { const a = idxAvg(r.end - 60, r.end); if (a) { r.evEst = roundStr(a.v); r.evEstN = a.n; ch = true; } }
+    if (OCR.worker && OCR.rects.line && t >= rt && t < rt + 300 && !r.tracked) { r.tracked = 1; ch = true; } // screen reading ran during this round
+    if (ch) await saveLine(r);
+  }
+}
+function lineOutcome(r) { // Over iff expiration value > line (equal -> Under)
+  const line = toCents(r.obs ?? r.est), ev = toCents(r.ev ?? r.evEst); if (line == null || ev == null) return null;
+  return {ou: ev > line ? "OVER" : "UNDER", verified: !!r.ev && !!r.obs, evSrc: r.ev ? "official (entered)" : "estimated", lineSrc: r.obs ? (r.obsSrc === "MANUAL" ? LS.MAN : LS.OCR) : LS.EST};
+}
+
+// ---- screen reading (your own Underdog window, shared with your permission) ----
+const OCR = {
+  stream: null, track: null, cap: null, video: null, worker: null, rects: {line: null, cd: null}, busy: false, last: 0, reads: [], log: [],
+  lastText: "", lastConf: 0, lastAccepted: null, err: null, cd: null, mode: null, minConf: 60, need: 3,
+  async loadLib() { if (window.Tesseract) return; await new Promise((res, rej) => { const sc = document.createElement("script");
+    sc.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"; sc.onload = res; sc.onerror = () => rej(new Error("Could not load the OCR library from cdn.jsdelivr.net")); document.head.appendChild(sc); }); },
+  async start() {
+    this.err = null;
+    try { this.stream = await navigator.mediaDevices.getDisplayMedia({video: {frameRate: 2}, audio: false}); }
+    catch (e) { this.err = "Screen sharing was cancelled or not allowed."; return; }
+    this.track = this.stream.getVideoTracks()[0]; this.track.onended = () => this.stop();
+    this.video = document.createElement("video"); this.video.srcObject = this.stream; this.video.muted = true; await this.video.play();
+    if (window.ImageCapture) this.cap = new ImageCapture(this.track);
+    try { await this.loadLib(); this.worker = await Tesseract.createWorker("eng"); await this.worker.setParameters({tessedit_char_whitelist: "0123456789.,$:", tessedit_pageseg_mode: "7"}); }
+    catch (e) { this.err = e.message || String(e); }
+  },
+  stop() { try { this.stream && this.stream.getTracks().forEach(t => t.stop()); } catch (e) {} this.stream = this.track = this.cap = this.video = null; },
+  active() { return !!(this.track && this.track.readyState === "live"); },
+  async frame() { if (this.cap) { try { return await this.cap.grabFrame(); } catch (e) {} } return this.video; },
+  dims(fr) { return [fr.width || fr.videoWidth, fr.height || fr.videoHeight]; },
+  async read(fr, r) {
+    const [W, H] = this.dims(fr), sw = r.w * W, sh = r.h * H, k = Math.max(1, 64 / sh), c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(sw * k)); c.height = Math.max(1, Math.round(sh * k)); const g = c.getContext("2d");
+    g.drawImage(fr, r.x * W, r.y * H, sw, sh, 0, 0, c.width, c.height);
+    const im = g.getImageData(0, 0, c.width, c.height), d = im.data; let sum = 0;
+    for (let i = 0; i < d.length; i += 4) { const y = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; d[i] = y; sum += y; }
+    const mean = sum / (d.length / 4), dark = mean < 128;
+    for (let i = 0; i < d.length; i += 4) { let v = d[i] > mean ? 255 : 0; if (dark) v = 255 - v; d[i] = d[i + 1] = d[i + 2] = v; }
+    g.putImageData(im, 0, 0); const {data} = await this.worker.recognize(c); return {text: (data.text || "").trim(), conf: data.confidence || 0, canvas: c};
+  },
+  async tick() {
+    if (!this.worker || !this.active() || !this.rects.line || this.busy || Date.now() - this.last < 1000) return;
+    this.busy = true; this.last = Date.now();
+    try {
+      const fr = await this.frame(), t0 = now();
+      if (this.rects.cd) { const c = await this.read(fr, this.rects.cd), m = /(\d{1,2}):(\d{2})/.exec(c.text); this.cd = m ? {rem: +m[1] * 60 + +m[2], at: t0, text: c.text} : {rem: null, at: t0, text: c.text}; }
+      const o = await this.read(fr, this.rects.line); this.lastText = o.text; this.lastConf = o.conf; this.lastCanvas = o.canvas;
+      const m = /\$?\s*(\d{1,3}(?:,\d{3})+|\d{4,7})\.(\d{2})(?!\d)/.exec(o.text.replace(/\s+/g, ""));
+      if (!m) { this.reads = []; return; }
+      const v = `${m[1].replace(/,/g, "")}.${m[2]}`, ref = idxNow();
+      if (ref && Math.abs(+v / ref.v - 1) > 0.03) { this.note(`ignored ${v}: more than 3% from the index estimate`); this.reads = []; return; }
+      this.reads.push({v, conf: o.conf, at: t0}); this.reads = this.reads.slice(-this.need);
+      if (this.reads.length === this.need && this.reads.every(x => x.v === v) && Math.min(...this.reads.map(x => x.conf)) >= this.minConf) await this.accept(v, Math.min(...this.reads.map(x => x.conf)), t0);
+    } catch (e) { this.err = "OCR: " + (e.message || e); } finally { this.busy = false; }
+  },
+  roundFor(t) { // prefer the round implied by Underdog's own countdown, if that area is being read
+    if (this.cd && this.cd.rem != null && t - this.cd.at < 5) { const end = Math.round((this.cd.at + this.cd.rem) / 300) * 300; return end - 300; }
+    return lineStart(t);
+  },
+  async accept(v, conf, t) {
+    const rt = this.roundFor(t), r = getLine(rt), prev = Lines.get(rt - 300);
+    if (t - rt < 2) return; // the screen may still show the previous round for a moment
+    if ((prev && prev.obs === v) || this.lastAccepted === v) return; // never carry an expired line into a new round
+    if (r.obs && r.obsSrc === "MANUAL") return;
+    if (r.obs && r.obs !== v) { r.ocrConflicts = (r.ocrConflicts || 0) + 1; this.note(`round ${F.hm(rt)}: read ${v} but ${r.obs} was already accepted; kept the first value`); await saveLine(r); return; }
+    if (r.obs) return;
+    Object.assign(r, {obs: v, obsSrc: "OCR", obsAt: t, ocrConf: Math.round(conf), latency: t - rt});
+    if (this.cd && this.cd.rem != null) r.cdEnd = Math.round(this.cd.at + this.cd.rem);
+    this.lastAccepted = v; this.note(`round ${F.hm(rt)}: accepted line ${v} (confidence ${Math.round(conf)}, ${F.n(t - rt, 1)} s after round start)`); await saveLine(r);
+  },
+  note(msg) { this.log.unshift({t: now(), msg}); this.log = this.log.slice(0, 40); },
+};
 
 // ======================================================================
 // live in-interval model: P(close >= opening price | price now, time left, conditions)
@@ -847,6 +997,7 @@ async function loop() {
     else if (t - lastPrelim >= S.prelimEvery && t < anc(nb) - S.lockOffset) { lastPrelim = t; prelim = predictFor(nb); if (!prelim.err) { trail.push({s: nb, d: prelim.dir, p: prelim.prob}); while (trail.length > 120) trail.shift(); } }
     await processBoundaries();
     await liveCheckpoint();
+    await lineTick(); OCR.tick();
   } catch (e) { console.error(e); }
   busy = false;
 }
@@ -854,9 +1005,9 @@ async function loop() {
 // ======================================================================
 // rendering
 // ======================================================================
-const TABS = ["Live", "Analytics", "Backtest", "Settings"];
+const TABS = ["Live", "Underdog", "Analytics", "Backtest", "Settings"];
 let tab = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "Live";
-function setTab(tb) { tab = tb; location.hash = tb; TABS.forEach(x => $("p-" + x).classList.toggle("on", x === tb)); renderNav(); if (tb === "Analytics") renderAnalytics(); if (tb === "Settings") renderSettings(); }
+function setTab(tb) { tab = tb; location.hash = tb; TABS.forEach(x => $("p-" + x).classList.toggle("on", x === tb)); renderNav(); if (tb === "Analytics") renderAnalytics(); if (tb === "Settings") renderSettings(); if (tb === "Underdog") renderUnderdog(true); }
 function renderNav() { $("nav").innerHTML = TABS.map(x => `<button data-tab="${x}" class="${x === tab ? "on" : ""}">${x}</button>`).join(""); }
 $("nav").addEventListener("click", e => { const b = e.target.closest("button"); if (b) setTab(b.dataset.tab); });
 
@@ -879,7 +1030,7 @@ function drawChart() {
   const AX = 78, AY = 22, PW = W - AX, VH = Math.round((H - AY) * 0.2), PH = H - AY - VH - 6;
   x.font = "11px ui-monospace, Menlo, monospace";
   if (!D.length) { x.fillStyle = "#8a94a6"; x.fillText("Waiting for market data…", 20, 30); return; }
-  const lines = []; const cur = Preds.get(curStart(now()));
+  const lines = []; const cur = Preds.get(curStart(now())); { const lv = lineView(lineStart(now())); if (lv.value) lines.push([+lv.value, "#b37feb", `Underdog line (${lv.status.split(" — ")[0]})`]); }
   if (cur && fin(cur.open)) lines.push([cur.open, "#f0b90b", "interval open"]); if (cur && fin(cur.predClose)) lines.push([cur.predClose, "#5aa9ff", "predicted close"]);
   if (prelim && !prelim.err) { if (fin(prelim.support)) lines.push([prelim.support, "#16c78499", "support"]); if (fin(prelim.resistance)) lines.push([prelim.resistance, "#ea394399", "resistance"]); }
   let lo = Infinity, hi = -Infinity, vm = 0; for (const d of D) { lo = Math.min(lo, d.l); hi = Math.max(hi, d.h); vm = Math.max(vm, d.v || 0); }
@@ -919,7 +1070,7 @@ function renderTop() {
   const cb = M.src.coinbase, p = cb && fresh("coinbase") ? cb.price : null, comp = composite();
   $("px").textContent = F.usd(p); $("px").className = "price";
   $("pxsub").textContent = comp ? `composite of fresh feeds ${F.usd(comp)}` : "";
-  $("srcs").innerHTML = ["coinbase", "coinbase_book", "kraken", "binance_us", "kraken_futures", "kalshi"].map(n => { const s = M.src[n]; const ok = !s ? null : ["kraken_futures", "kalshi"].includes(n) ? s.connected && !s.err : fresh(n);
+  $("srcs").innerHTML = ["coinbase", "coinbase_book", "kraken", "bitstamp", "gemini", "cryptocom", "binance_us", "kraken_futures", "kalshi"].map(n => { const s = M.src[n]; const ok = !s ? null : ["kraken_futures", "kalshi"].includes(n) ? s.connected && !s.err : fresh(n);
     return `<span title="${esc(s && s.err || "")}">${dot(ok)}${n}</span>`; }).join("");
   const w = [];
   if (!fresh("coinbase")) w.push(cb && cb.last ? `Coinbase feed silent for ${Math.round(Date.now() / 1000 - cb.last)}s: predictions locked now will be flagged and boundary prices may come from candles.` : `Connecting to Coinbase… ${esc(cb && cb.err || "")}`);
@@ -1025,7 +1176,26 @@ function renderExtra() {
     <div><label>Last settlement value</label><b>${F.usd(+last?.ev)}</b></div><div><label>Result</label><b>${esc(last?.result || "—")}</b></div></div>` : `<div class="empty">Kalshi's API ${esc((M.src.kalshi || {}).err || "loading…")}</div>`}
     <div class="note">This app scores on the Coinbase price at exactly each 5-minute boundary. Kalshi's 15-minute markets settle differently: on the 60-second average of the CF Benchmarks BRTI index before the close, compared with the same average before the open. Kalshi only serves live BRTI with an API key, which a browser page can't sign safely, so it isn't shown here.</div>`;
 }
-function renderLive() { renderTop(); renderPred(); renderCur(); }
+const badge = st => `<span class="badge ${st.startsWith("VERIFIED") ? "b-ok" : st.startsWith("ESTIMATED") ? "b-est" : st.startsWith("OCR") ? "b-ocr" : st.startsWith("MANUAL") ? "b-man" : "b-bad"}">${st}</span>`;
+function renderLine() {
+  const t = now(), rt = lineStart(t), lv = lineView(rt), ix = idxNow(), r = lv.r, left = rt + 300 - t;
+  const line = lv.value != null ? +lv.value : null, diff = line != null && ix ? ix.v - line : null;
+  const lastMin = left <= 60, avg = lastMin ? idxAvg(rt + 240, Math.floor(t) + 1) : null;
+  let pOver = null; if (line != null && ix && prelim && !prelim.err) { const sm = liveSample(line, ix.v, Math.max(left, 1) / 60, prelim.x); const mdl = Model && Model.live; pOver = mdl ? predLogit(mdl.logit, sm) : sm.p0; }
+  const src = lv.status === LS.OCR ? "your Underdog window (screen reading)" : lv.status === LS.MAN ? "entered by you" : lv.status === LS.EST || lv.status === LS.STALE ? `median of ${ix ? ix.n : 0} constituent-exchange mid prices (${ix ? ix.used.join(", ") : "none live"})` : "none";
+  $("uline").innerHTML = `<h3>Underdog Over/Under line <span class="muted">round ${F.hm(rt)}–${F.hm(rt + 300)} CT</span></h3>
+    <div class="row" style="justify-content:space-between"><span class="price" style="color:#cfa8ff">${line != null ? F.usd(line) : "—"}</span>${badge(lv.status)}</div>
+    <div class="kv" style="margin-top:8px"><div><label>Reference (index estimate)</label><b>${F.usd(ix && ix.v)}</b></div>
+      <div><label>vs line</label><b class="${cls(diff)}">${diff == null ? "—" : `${F.sg(diff)} (${F.sg(diff / line * 100, 3)}%)`}</b></div>
+      <div><label>Expires in</label><b>${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")}</b></div>
+      <div><label>${lastMin ? "Est. expiration value (60s avg so far)" : "Est. expiration value"}</label><b>${lastMin ? F.usd(avg && avg.v) : F.usd(ix && ix.v)} <span class="small muted">ESTIMATED</span></b></div>
+      <div><label>P(Over)</label><b class="${pOver == null ? "" : pOver > 0.5 ? "up" : "down"}">${F.pct(pOver, 0)}</b></div>
+      <div><label>Last update</label><b>${r.obsAt ? F.time(r.obsAt) : r.estAt ? F.time(r.estAt) : "—"}</b></div></div>
+    <div class="note">Source: ${esc(src)}${r.latency != null ? ` · detected ${F.n(r.latency, 1)} s after round start` : ""}${r.obs && r.est ? ` · index estimate ${F.usd(+r.est)} (${F.sg(+r.obs - +r.est)} vs line)` : ""}.
+    ${lv.status === LS.EST || lv.status === LS.STALE ? "Not the official line: no public Underdog or Nadex feed exposes it. Use the Underdog tab to read it from your screen or type it in." : ""}
+    Over wins only if the expiration value is above the line. Clock offset vs exchange: ${F.sg(clockOffset(), 2)} s.</div>`;
+}
+function renderLive() { renderTop(); renderLine(); renderPred(); renderCur(); }
 function renderLiveSlow() { renderPerf(); renderRecent(); renderStrats(); renderInds(); renderBook(); renderFlow(); renderExtra(); drawChart(); }
 
 // --- small SVG charts ---
@@ -1159,6 +1329,98 @@ function bindCloud() {
   if ($("cl-off")) $("cl-off").onclick = async () => { await Store.kvSet("cloud", null); Cloud.cfg = null; Cloud.st.state = "off"; renderSettings(); };
 }
 
+
+// --- Underdog tab: line sources, screen reading, manual entry, validation ---
+let ocrDrag = null;
+function lineRows() { return [...Lines.values()].sort((a, b) => b.t - a.t); }
+function validation() {
+  const obs = lineRows().filter(r => r.obs && r.est), errs = obs.map(r => Math.abs(+r.obs - +r.est)), exact = obs.filter(r => toCents(r.obs) === toCents(r.est)).length;
+  const lat = obs.filter(r => r.obsSrc === "OCR" && fin(r.latency)).map(r => r.latency).sort((a, b) => a - b), q = p => lat.length ? lat[Math.min(lat.length - 1, Math.floor(p * lat.length))] : NaN;
+  const tracked = lineRows().filter(r => r.tracked && r.end < now()), missing = tracked.filter(r => !r.obs).length;
+  const ocr = lineRows().filter(r => r.obsSrc === "OCR" || r.corrected), wrong = lineRows().filter(r => r.corrected).length;
+  const byOff = []; for (let o = -3; o <= 3; o++) { const v = obs.filter(r => r.estByOff && r.estByOff[o] != null), e = v.map(r => Math.abs(+r.obs - +r.estByOff[o]));
+    byOff.push({o, n: v.length, mean: e.length ? e.reduce((a, b) => a + b, 0) / e.length : NaN, exact: v.filter(r => toCents(r.obs) === toCents(r.estByOff[o])).length}); }
+  return {n: obs.length, exactPct: obs.length ? exact / obs.length : NaN, mean: errs.length ? errs.reduce((a, b) => a + b, 0) / errs.length : NaN, max: errs.length ? Math.max(...errs) : NaN,
+    medLat: q(0.5), p95Lat: q(0.95), tracked: tracked.length, missing, ocrN: ocr.length, wrong, byOff};
+}
+function renderUnderdog(full) {
+  const el = $("p-Underdog"); if (!el.classList.contains("on")) return;
+  if (full || !$("ud-static")) {
+    el.innerHTML = `<h2>Underdog Over/Under line</h2><div id="ud-static" class="g2">
+      <div class="card"><h3>Where the line comes from</h3><table>
+        <tr><td>${badge(LS.VU)}</td><td class="small" style="font-family:inherit">Not available: Underdog publishes no developer API, and the app won't use its private app endpoints.</td></tr>
+        <tr><td>${badge(LS.VN)}</td><td class="small" style="font-family:inherit">Not available: the public Crypto.com exchange API lists no event or strike contracts, and Crypto.com's Predictions data feed is marked "coming soon".</td></tr>
+        <tr><td>${badge(LS.OCR)}</td><td class="small" style="font-family:inherit">The exact line, read from your own Underdog window (below). A value is accepted only after ${OCR.need} identical readings.</td></tr>
+        <tr><td>${badge(LS.MAN)}</td><td class="small" style="font-family:inherit">Typed by you; overrides screen reading.</td></tr>
+        <tr><td>${badge(LS.EST)}</td><td class="small" style="font-family:inherit">Reconstruction of the CF Bitcoin Real Time Index from its constituent exchanges. Never shown as official.</td></tr></table>
+        <div class="note">Contract rules (Nadex Strike Event Contract filings, Nov 2026): one strike per 5-minute round, equal to the index value published immediately before the contract is issued, with no rounding. The expiration value is the simple average of the index over the 60 seconds before expiration. Underdog: Over wins only if the expiration value is above the line; equal goes to Under. The Bitcoin filing itself wasn't retrievable; this matches the ETH and XRP filings in the same family, and Underdog's help page.</div></div>
+      <div class="card"><h3>Read the line from your screen</h3>
+        <div class="row"><button class="primary" id="ocr-start">Share Underdog window</button><button id="ocr-sel-line">Select line area</button><button id="ocr-sel-cd">Select countdown area (optional)</button><button id="ocr-stop">Stop</button></div>
+        <div class="note">Chrome asks which window or tab to share: pick the Underdog one. Then drag a box tightly around the Over/Under number (not the live price). Optionally box the round countdown so rounds are matched by Underdog's own timer. Text recognition runs in this browser; nothing is uploaded.</div>
+        <div id="ocr-wrap" style="margin-top:8px"><canvas id="ocr-prev"></canvas></div><div id="ocr-state" class="small" style="margin-top:6px"></div></div>
+      <div class="card"><h3>Manual entry / correction</h3><div class="form">
+        <label>Round (start, CT)<select id="man-round"></select></label><label>Over/Under line<input id="man-line" placeholder="e.g. 91234.56" inputmode="decimal"></label>
+        <label>Official expiration value (optional, from Underdog Track)<input id="man-ev" placeholder="e.g. 91240.12" inputmode="decimal"></label></div>
+        <div class="row"><button class="primary" id="man-save">Save</button><span id="man-msg" class="small muted"></span></div>
+        <div class="note">Entering a line for a round that screen reading already filled counts as a correction in the validation report.</div></div>
+      <div class="card" id="ud-val"></div></div>
+      <div class="card"><h3>Round log <button id="ud-csv" style="margin-left:auto">Export CSV</button></h3><div class="scroll tall" id="ud-log"></div>
+        <div class="note">Research predictions (Coinbase start→end) stay separate. Over/Under results here are marked verified only when both the line and the official expiration value come from Underdog (screen or entry); otherwise they're estimates.</div></div>`;
+    $("ocr-start").onclick = async () => { await OCR.start(); renderUnderdog(true); };
+    $("ocr-stop").onclick = () => { OCR.stop(); renderUnderdog(true); };
+    $("ocr-sel-line").onclick = () => { OCR.mode = "line"; };
+    $("ocr-sel-cd").onclick = () => { OCR.mode = "cd"; };
+    const cv = $("ocr-prev"), pos = e => { const b = cv.getBoundingClientRect(); return {x: (e.clientX - b.left) / b.width, y: (e.clientY - b.top) / b.height}; };
+    cv.onmousedown = e => { if (!OCR.mode) OCR.mode = "line"; ocrDrag = {a: pos(e), b: pos(e)}; };
+    cv.onmousemove = e => { if (ocrDrag) { ocrDrag.b = pos(e); drawOcrPreview(); } };
+    cv.onmouseup = async () => { if (!ocrDrag) return; const {a, b} = ocrDrag, r = {x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y)}; ocrDrag = null;
+      if (r.w > 0.005 && r.h > 0.005) { OCR.rects[OCR.mode || "line"] = r; OCR.reads = []; await Store.kvSet("ocrRects", OCR.rects); } OCR.mode = null; };
+    const rs = $("man-round"); for (let k = 0; k < 24; k++) { const t = lineStart(now()) - k * 300; rs.insertAdjacentHTML("beforeend", `<option value="${t}">${F.dt(t)}${k === 0 ? " (current)" : ""}</option>`); }
+    $("man-save").onclick = async () => { const t = +rs.value, r = getLine(t), lv = $("man-line").value.trim(), ev = $("man-ev").value.trim(), msg = $("man-msg");
+      if (lv && toCents(lv) == null) { msg.textContent = "Line must look like 91234.56"; return; } if (ev && toCents(ev) == null) { msg.textContent = "Expiration value must look like 91234.56"; return; }
+      if (lv) { const c = centsStr(toCents(lv)); if (r.obsSrc === "OCR" && r.obs !== c) { r.corrected = true; r.ocrValue = r.obs; } Object.assign(r, {obs: c, obsSrc: "MANUAL", obsAt: r.obsAt ?? now(), manualAt: now()}); }
+      if (ev) Object.assign(r, {ev: centsStr(toCents(ev)), evAt: now()});
+      await saveLine(r); msg.textContent = "Saved."; renderUnderdog(); };
+    $("ud-csv").onclick = () => { const cols = ["round_start_utc", "round_start_ct", "line", "line_source", "index_estimate", "abs_error", "exact_match", "detected_utc", "latency_s", "ocr_confidence", "corrected", "ocr_value", "est_expiration_value", "official_expiration_value", "over_under", "outcome_verified", "prediction", "prediction_prob", "prediction_correct"];
+      const q = v => { const x = v == null ? "" : String(v); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
+      const out = lineRows().map(r => { const o = lineOutcome(r), p = Preds.get(r.t); return [new Date(r.t * 1000).toISOString(), F.dt(r.t), r.obs, r.obs ? r.obsSrc : "", r.est, r.obs && r.est ? Math.abs(+r.obs - +r.est).toFixed(2) : "", r.obs && r.est ? toCents(r.obs) === toCents(r.est) : "",
+        r.obsAt ? new Date(r.obsAt * 1000).toISOString() : "", r.latency != null ? r.latency.toFixed(2) : "", r.ocrConf, r.corrected ? 1 : "", r.ocrValue, r.evEst, r.ev, o && o.ou, o && o.verified, p && p.dir, p && p.prob, o && p && p.dir !== "NONE" ? ((p.dir === "UP") === (o.ou === "OVER") ? 1 : 0) : ""]; });
+      download(`underdog_lines_${new Date().toISOString().slice(0, 10)}.csv`, [cols.join(","), ...out.map(r => r.map(q).join(","))].join("\n"), "text/csv"); };
+  }
+  // dynamic parts
+  const st = $("ocr-state"); if (st) st.innerHTML = `${OCR.err ? `<span class="down">${esc(OCR.err)}</span><br>` : ""}Status: ${OCR.active() ? (OCR.worker ? (OCR.rects.line ? '<span class="up">reading</span>' : "drag a box around the line") : "loading text recognition…") : "not sharing"}
+    · last read: <b>${esc(OCR.lastText || "—")}</b> (confidence ${F.n(OCR.lastConf, 0)})${OCR.cd ? ` · countdown read: ${esc(OCR.cd.text)}` : ""}
+    <ul class="ex">${OCR.log.slice(0, 6).map(l => `<li>${F.time(l.t)}: ${esc(l.msg)}</li>`).join("")}</ul>`;
+  const v = validation(), vv = $("ud-val");
+  if (vv) vv.innerHTML = `<h3>Validation: index estimate vs lines observed from Underdog</h3><div class="stats">
+      <div class="stat"><label>Rounds compared</label><b>${v.n}</b><small>${v.n >= 100 ? "enough to judge" : `${100 - v.n} more needed before judging`}</small></div>
+      <div class="stat"><label>Exact match</label><b>${F.pct(v.exactPct, 0)}</b><small>to the cent</small></div>
+      <div class="stat"><label>Mean / max error</label><b>${F.usd(v.mean)}</b><small>max ${F.usd(v.max)}</small></div>
+      <div class="stat"><label>Screen-read latency</label><b>${F.n(v.medLat, 1)} s</b><small>median · 95th pct ${F.n(v.p95Lat, 1)} s after round start</small></div>
+      <div class="stat"><label>Missing rounds</label><b>${v.tracked ? F.pct(v.missing / v.tracked, 0) : "—"}</b><small>${v.missing} of ${v.tracked} rounds read while sharing</small></div>
+      <div class="stat"><label>Corrected readings</label><b>${v.ocrN ? F.pct(v.wrong / v.ocrN, 0) : "—"}</b><small>${v.wrong} manual corrections of ${v.ocrN} screen reads</small></div></div>
+    <h4>Which index second matches the line? (error by sampling time relative to round start)</h4>
+    <table><tr><th>Index sampled at</th><th>n</th><th>Mean |error|</th><th>Exact</th></tr>${v.byOff.map(b => `<tr><td>${b.o >= 0 ? "+" : ""}${b.o} s</td><td>${b.n}</td><td>${F.usd(b.mean)}</td><td>${b.n ? F.pct(b.exact / b.n, 0) : "—"}</td></tr>`).join("")}</table>
+    <div class="note">${v.n < 100 ? "Collect at least 100 rounds before trusting these numbers. " : ""}${v.n >= 100 && v.exactPct < 1 ? "The estimate does not match Underdog exactly, so it must stay a fallback, never the primary source. " : ""}Latency is measured from the round's clock start (the contract issue time). Underdog's actual publication time isn't exposed anywhere.</div>`;
+  const lg = $("ud-log");
+  if (lg) lg.innerHTML = `<table><tr><th>Round (CT)</th><th>Line</th><th>Source</th><th>Index est.</th><th>Δ</th><th>Detected</th><th>Est. EV</th><th>Official EV</th><th>Result</th><th>Locked call</th></tr>${lineRows().slice(0, 120).map(r => {
+      const o = lineOutcome(r), p = Preds.get(r.t), d = r.obs && r.est ? +r.obs - +r.est : null, ok = o && p && p.dir !== "NONE" ? (p.dir === "UP") === (o.ou === "OVER") : null;
+      return `<tr><td>${F.dt(r.t)}</td><td>${r.obs ? F.usd(+r.obs) : '<span class="muted">—</span>'}</td><td>${r.obs ? badge(r.obsSrc === "MANUAL" ? LS.MAN : LS.OCR) : r.est ? badge(LS.EST) : badge(LS.NA)}</td><td>${r.est ? F.usd(+r.est) : "—"}</td>
+        <td class="${d === 0 ? "up" : ""}">${d == null ? "" : F.sg(d)}</td><td>${r.latency != null ? F.n(r.latency, 1) + " s" : ""}</td><td>${r.evEst ? F.usd(+r.evEst) : ""}</td><td>${r.ev ? F.usd(+r.ev) : ""}</td>
+        <td>${o ? `<span class="${o.ou === "OVER" ? "up" : "down"}">${o.ou}</span> <span class="small muted">${o.verified ? "verified" : "estimated"}</span>` : ""}</td>
+        <td>${p && p.dir !== "NONE" ? `${p.dir === "UP" ? "Over" : "Under"} ${F.pct(p.prob, 0)}${ok == null ? "" : ok ? ' <span class="up">✓</span>' : ' <span class="down">✗</span>'}` : ""}</td></tr>`; }).join("")}</table>`;
+}
+async function drawOcrPreview() {
+  const cv = $("ocr-prev"); if (!cv || !$("p-Underdog").classList.contains("on")) return;
+  const g = cv.getContext("2d");
+  if (!OCR.active()) { cv.width = 900; cv.height = 120; g.fillStyle = "#8a94a6"; g.font = "14px system-ui"; g.fillText("Not sharing a window. Click “Share Underdog window”.", 16, 64); return; }
+  const fr = await OCR.frame(), [W, H] = OCR.dims(fr); if (!W) return;
+  cv.width = Math.min(1400, W); cv.height = Math.round(cv.width * H / W); g.drawImage(fr, 0, 0, cv.width, cv.height);
+  const box = (r, col, lab) => { if (!r) return; g.strokeStyle = col; g.lineWidth = 2; g.strokeRect(r.x * cv.width, r.y * cv.height, r.w * cv.width, r.h * cv.height); g.fillStyle = col; g.font = "13px system-ui"; g.fillText(lab, r.x * cv.width, Math.max(12, r.y * cv.height - 4)); };
+  box(OCR.rects.line, "#b37feb", "line"); box(OCR.rects.cd, "#f0b90b", "countdown");
+  if (ocrDrag) { const {a, b} = ocrDrag; box({x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y)}, "#16c784", OCR.mode || "line"); }
+}
+
 // --- start-delay calibration ---
 async function secPrices(lo, hi) { // per-second last Coinbase price: stored history + this session
   const m = new Map(); try { (await Store.range("secs", lo, hi)).forEach(r => m.set(r.t, r.p)); } catch (e) {}
@@ -1287,13 +1549,14 @@ async function history(days) {
   Status.hist = r.error ? {state: "failed", err: r.error} : {state: "done"};
   return r;
 }
-window.__btc = {Preds, Status, M, S, Cloud, livePred, get Model() { return Model; }, get prelim() { return prelim; }}; // for inspection from the browser console
+window.__btc = {Preds, Status, M, S, Cloud, livePred, Lines, OCR, idxNow, lineView, get Model() { return Model; }, get prelim() { return prelim; }}; // for inspection from the browser console
 (async () => {
   renderNav(); setTab(tab);
   await Store.open();
   Object.assign(S, await Store.kvGet("settings", {}));
   await Hist.load();
   (await Store.all("preds")).forEach(p => Preds.set(p.start, p));
+  (await Store.all("lines")).forEach(r => Lines.set(r.t, r)); OCR.rects = await Store.kvGet("ocrRects", {line: null, cd: null});
   Model = await Store.kvGet("model", null);
   await Cloud.init();
   startFeeds(); pollExtras(); setInterval(pollExtras, 30000);
@@ -1301,7 +1564,7 @@ window.__btc = {Preds, Status, M, S, Cloud, livePred, get Model() { return Model
   setInterval(() => { const cut = Math.floor(now()) - 1, add = M.sec1.filter(b => b.t > lastSec && b.t < cut).map(b => ({t: b.t, p: b.c})); if (add.length) { lastSec = add[add.length - 1].t; Store.putMany("secs", add).catch(() => {}); } }, 10000);
   setInterval(() => Store.prune("secs", Math.floor(now()) - 3 * 86400).catch(() => {}), 3600000);
   bootAt = now(); heartbeat(loop, 250);
-  setInterval(() => { if (!document.hidden) renderLive(); }, 500); setInterval(() => { if (tab === "Live" && !document.hidden) renderLiveSlow(); }, 2000); renderLiveSlow();
+  setInterval(() => { if (!document.hidden) renderLive(); }, 500); setInterval(() => { if (!document.hidden && tab === "Underdog") { renderUnderdog(); drawOcrPreview(); } }, 1000); setInterval(() => { if (tab === "Live" && !document.hidden) renderLiveSlow(); }, 2000); renderLiveSlow();
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderLive(); if (tab === "Live") renderLiveSlow(); } });
   addEventListener("resize", () => drawChart());
   await history(S.historyDays);
