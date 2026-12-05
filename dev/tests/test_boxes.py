@@ -28,5 +28,8 @@ async def main():
         after = await pg.evaluate("JSON.stringify(__btc.OCR.rects)"); fmt = await pg.evaluate("__btc.OCR.fmt"); print("after reload:", after, "| odds format:", fmt)
         assert after == before and '"over":{' in after and '"under":{' in after and '"line":{' in after
         assert fmt == "multiplier", fmt
+        await pg.click("nav >> text=Paper"); await pg.wait_for_timeout(1500)
+        pt = await pg.inner_text("#pt-think"); print("paper tab thinking box:", pt.replace("\n", " | ")[:160]); assert "WHAT BCBOT IS THINKING" in pt.upper() and "Waiting" in pt
+        await pg.wait_for_timeout(1200); pt2 = await pg.inner_text("#pt-think"); assert "WHAT BCBOT IS THINKING" in pt2.upper()  # still filled after the Paper tab refreshes
         print("errors:", errs); assert not errs; await b.close(); print("PASS")
 asyncio.run(main())
