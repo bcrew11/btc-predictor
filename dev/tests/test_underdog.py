@@ -80,7 +80,9 @@ async def main():
                 assert prev == "90123.45", prev
                 assert lv["obs"] == "90004.00" and lv["src"] == "OCR", lv
                 assert lv["est"] == "90004.00", lv
-                assert lv["lat"] >= 7, lv["lat"]
+                # the line appears on screen at +7 s; how much later it is accepted depends on how fast the fake screen's video frames
+                # arrive in real time (3 matching reads are needed), so only bound it loosely; the lock must follow acceptance closely
+                assert 7 <= lv["lat"] <= 20, lv["lat"]
                 await pg.click("nav >> text=Live"); await pg.clock.run_for(600); await asyncio.sleep(0.3)
                 print("line card:", (await pg.inner_text("#uline")).replace("\n", " | ")[:330])
                 await pg.screenshot(path="/tmp/shots/u_live.png")
@@ -98,7 +100,7 @@ async def main():
         r = await pg.evaluate(f"(() => {{ const r = __btc.Lines.get({T0}); return {{obs: r.obs, src: r.obsSrc, corrected: r.corrected, ocr: r.ocrValue, ev: r.ev}}; }})()")
         pr = await pg.evaluate(f"(() => {{ const p = __btc.Preds.get({T0}); return p && {{mode: p.lockMode, lag: p.lockLag, line: p.lineAtLock, src: p.lineSrcAtLock, dir: p.dir, status: p.status, correct: p.correct, ou: p.ou, ver: p.ouVerified, hashOk: !!p.hash}}; }})()")
         print("locked call:", pr)
-        assert pr["mode"] == "line" and pr["line"] == "90004.00" and 11 <= pr["lag"] <= 14 and pr["status"] == "scored" and pr["ou"] == "OVER" and pr["ver"] is True
+        assert pr["mode"] == "line" and pr["line"] == "90004.00" and 0 <= pr["lag"] - lv["lat"] <= 3 and pr["status"] == "scored" and pr["ou"] == "OVER" and pr["ver"] is True
         assert pr["correct"] == (1 if pr["dir"] == "UP" else 0)
         print("after manual correction:", r); r2 = await pg.evaluate(f"__btc.Lines.get({T0}).manualLine")
         print("typed line kept as a check:", r2)
