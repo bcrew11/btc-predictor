@@ -102,7 +102,7 @@ svg text{font-family:var(--mono)}
     <div class="left gb"><div class="g3"><div class="card" id="pred"></div><div class="card fillcard" id="perf"></div><div class="card fillcard" id="recent"></div></div>
       <div class="g3 g3w"><div class="card" id="strats"></div><div class="card" id="inds"></div><div class="card" id="book"></div></div>
       <div class="card" id="flow"></div></div>
-    <div class="side"><div class="card" id="proj" style="display:none;border-color:#f0b90b"></div><div class="card" id="odds" style="display:none;border-color:#16c784"></div><div class="card" id="uline" style="border-color:#6d4bb5"></div><div class="card" id="cur"></div><div class="card" id="quick"></div><div class="card" id="cd"></div></div>
+    <div class="side"><div class="card" id="proj" style="display:none;border-color:#f0b90b"></div><div class="card" id="think" style="border-color:#5aa9ff"></div><div class="card" id="odds" style="display:none;border-color:#16c784"></div><div class="card" id="uline" style="border-color:#6d4bb5"></div><div class="card" id="cur"></div><div class="card" id="quick"></div><div class="card" id="cd"></div></div>
   </div>
 </section>
 
@@ -915,12 +915,13 @@ const PT = {
     // Kelly on the cautious probability, then: memory verdict, volatility (smaller when the market moves faster than usual), drawdown (smaller as losses grow)
     const kel = Math.max(0, (sg.pa * sg.d - 1) / (sg.d - 1)) * C.kelly, mem = sg.j && !sg.j.explore ? sg.j.mult : 0.5, vm = this.volMult(ou.sig), dm = C.ddScale > 0 ? Math.max(0.25, 1 - dd / C.ddScale) : 1;
     const raw = kel * this.bal * mem * vm * dm, cap = Math.min(C.maxPct * this.bal, rLeft), stake = Math.floor(Math.min(raw, cap) * 100) / 100; // caps applied last, so nothing can exceed them
-    if (stake < 1 || stake > this.bal) return {why: stake > this.bal ? "balance too low" : rLeft < 1 ? `round risk limit reached (${F.pct(C.roundPct, 0)} of balance)` : "stake under $1 after the risk rules"};
+    const size = {kel, mem, explore: !sg.j || sg.j.explore, vm, dm, raw, cap, capPct: C.maxPct * this.bal, rLeft, stake, bal: this.bal};
+    if (stake < 1 || stake > this.bal) return {size, why: stake > this.bal ? "balance too low" : rLeft < 1 ? `round risk limit reached (${F.pct(C.roundPct, 0)} of balance)` : "stake under $1 after the risk rules"};
     const q = {id: `${rt}-${sec}`, rt, sec, at: t, side: sg.side, dec: sg.d, raw: (sg.side === "over" ? O : U).raw, p: sg.p, pa: sg.pa, pm: ou.p, pk: mk.p, ev: sg.ev, evAdj: sg.evAdj, stake, k: sg.k, explore: !sg.j || sg.j.explore, run: this.run, pcRaw: fin(pcRaw) ? pcRaw : pc, pcCal: pc,
       volMult: Math.round(vm * 100) / 100, ddMult: Math.round(dm * 100) / 100, toWin: Math.round(stake * (sg.d - 1) * 100) / 100,
       line: String(lv.value), lineSt: lv.status, ref: rp.v, T: Math.round(ou.T), balBefore: this.bal, status: "open"};
     this.bal = Math.round((this.bal - stake) * 100) / 100; this.trades.push(q); await this.save();
-    return {why: `placed ${nm(q.side)} ${F.usd(stake)} to win ${F.usd(q.toWin)} at ${q.raw} (EV ${F.sg(sg.evAdj * 100, 1)}% after haircut)${q.explore ? ", exploring" : ""}${vm < 1 ? `, volatility size ×${F.n(vm, 2)}` : ""}${dm < 1 ? `, drawdown size ×${F.n(dm, 2)}` : ""}`, placed: q}; },
+    return {why: `placed ${nm(q.side)} ${F.usd(stake)} to win ${F.usd(q.toWin)} at ${q.raw} (EV ${F.sg(sg.evAdj * 100, 1)}% after haircut)${q.explore ? ", exploring" : ""}${vm < 1 ? `, volatility size ×${F.n(vm, 2)}` : ""}${dm < 1 ? `, drawdown size ×${F.n(dm, 2)}` : ""}`, placed: q, size}; },
   async settle(rt) {
     const r = Lines.get(rt), ev = r && (r.ev ?? r.evEst); if (!ev) return; let ch = false;
     // open trades, plus trades auto-voided for lack of a closing value once you enter one (their returned stake is taken back first)
@@ -976,7 +977,7 @@ async function projTick() { // every 5 s during a round with a known line: recor
   const pc = BL.pred(ou.p, mk.p, ou.T), r = getLine(rt), q4 = v => Math.round(v * 1e4) / 1e4; r.proj = r.proj || [];
   const g = tradeGate(t, rt, sec, lv, rp, mk), O = OCR.odds.over, U = OCR.odds.under;
   r.proj.push([sec, q4(ou.p), fin(mk.p) ? q4(mk.p) : null, q4(pc), r2(rp.v), g.ok ? O.dec : null, g.ok ? U.dec : null, g.ok ? 1 : 0]); r.projLine = r.projLine || String(lv.value);
-  M.projNow = {rt, sec, at: t, pm: ou.p, pk: mk.p, pc, why: mk.why, both: mk.both, line: +lv.value, lineSt: lv.status, ref: rp.v, refSrc: rp.src, T: ou.T, gate: g, pcc: PT.calib(pc), sig: g.ok ? PT.signal(PT.calib(pc), O, U, ou.T, mk.p) : null};
+  M.projNow = {rt, sec, at: t, pm: ou.p, pk: mk.p, pc, why: mk.why, both: mk.both, line: +lv.value, lineSt: lv.status, ref: rp.v, refSrc: rp.src, T: ou.T, mean: ou.mean, sd: ou.sd, gate: g, pcc: PT.calib(pc), sig: g.ok ? PT.signal(PT.calib(pc), O, U, ou.T, mk.p) : null};
   PT.noteVol(ou.sig);
   if (PT.on) M.projNow.act = await PT.decide(t, rt, sec, PT.calib(pc), ou, mk, g, lv, rp, pc);
   await saveLine(r);
@@ -1745,6 +1746,56 @@ function renderProj() {
     <div class="note">${fin(P.pk) ? `Weighs the model against Underdog's odds${P.both ? " (margin removed)" : " (one side only, margin estimated)"}.` : `Model only: ${esc(P.why || "no odds")}.`}
       ${n ? `Scored so far (${BL.rounds} rounds, ${n} projections with odds): Brier projection ${F.n(sm("bc"), 3)} · model ${F.n(sm("bm"), 3)} · market ${F.n(sm("bk"), 3)} (lower is better).` : "Weights start 50/50 and are learned from each settled round."} Recorded as made, never edited. Research only, not betting advice.</div>`;
 }
+// ---- "What BCBOT is thinking": the live projection's numbers, in plain words. Only values the app actually computed; nothing is invented. ----
+function renderThink() {
+  const el = $("think"); if (!el) return; const t = now(), rt = lineStart(t), P = M.projNow && M.projNow.rt === rt && t - M.projNow.at < 15 ? M.projNow : null;
+  const nm = s => s === "over" ? "Over" : "Under", li = a => a.filter(Boolean).map(x => `<li>${x}</li>`).join(""), head = `<h3>What BCBOT is thinking <span class="muted">round ${F.hm(rt)} CT</span></h3>`;
+  if (!P) { const lv = lineView(rt), rp = refPrice(), why = [];
+    if (lv.value == null) why.push("I don't have this round's Over/Under line yet. Draw a box around it on the Underdog tab, or type it in, and I'll start.");
+    if (!rp) why.push("I don't have a live price yet (no Underdog price on screen and no exchange feed).");
+    if (!why.length) why.push("Getting ready: my next 5-second projection is coming.");
+    el.innerHTML = `${head}<div class="small"><b>Waiting, not predicting yet.</b></div><ul class="ex">${li(why.map(esc))}</ul><div class="note">This box explains the live projection above in plain words. Research only, not betting advice.</div>`; return; }
+  const pc = fin(P.pcc) ? P.pcc : P.pc, over = pc > 0.5, conf = Math.max(pc, 1 - pc), gap = P.ref - P.line, sd = P.sd, z = fin(sd) && sd > 1e-9 ? (P.mean - P.line) / sd : null;
+  const src = P.lineSt === LS.OCR ? "read from your screen" : P.lineSt === LS.MAN ? "typed in by you" : `<span class="down">only estimated from the exchange index, not verified</span>`;
+  const sure = conf >= 0.8 ? "fairly confident" : conf >= 0.6 ? "leaning" : "close to a coin flip, slight lean";
+  const L = [];
+  // 1. the call
+  const call = `<div style="font-size:15px;margin-bottom:4px"><b class="${over ? "up" : "down"}">${over ? "OVER" : "UNDER"} ${F.pct(conf, 0)}</b> <span class="muted">(${sure})</span></div>
+    <div class="small">I think the closing value is ${F.pct(conf, 0)} likely to finish ${over ? "above" : "at or below"} the ${F.usd(P.line)} line, with ${Math.round(P.T)} s left in the round.</div>`;
+  // 2. where the price is
+  L.push(`<b>Price vs line:</b> the live price is ${F.usd(P.ref)} (${esc(P.refSrc)}), ${F.usd(Math.abs(gap))} ${gap >= 0 ? "above" : "below"} the line. The line was ${src}.`);
+  // 3. the model
+  L.push(`<b>My price model</b> says ${F.pct(P.pm, 0)} Over.${fin(sd) && sd > 1e-9 ? ` With ${Math.round(P.T)} s left, the close usually lands within about ${F.usd(sd, 0)} of ${P.T < 60 ? "the expected closing average" : "the current price"}, so a ${F.usd(Math.abs(P.mean - P.line), 0)} gap is ${F.n(Math.abs(z), 1)} of those swings${Math.abs(z) < 0.5 ? ": still easy to flip" : Math.abs(z) < 1.5 ? ": could still flip" : ": hard to flip"}.` : ""}`);
+  // 4. the market and the blend
+  L.push(fin(P.pk) ? `<b>Underdog's odds</b> imply ${F.pct(P.pk, 0)} Over${P.both ? " (their margin removed)" : " (one side only, margin estimated)"}. ${Math.abs(P.pm - P.pk) < 0.05 ? "The model and the market roughly agree." : `The market is ${P.pk > P.pm ? "more bullish" : "more bearish"} than my model by ${F.n(Math.abs(P.pk - P.pm) * 100, 0)} points.`}`
+    : `<b>No usable odds</b> (${esc(P.why || "none")}), so I'm going on my price model alone.`);
+  if (fin(P.pk)) { const wm = BL.w[0], wk = BL.w[1]; L.push(`<b>Blending:</b> I weigh model ${F.n(wm, 2)} vs market ${F.n(wk, 2)}${BL.rounds ? `, learned from ${BL.rounds} scored round${BL.rounds === 1 ? "" : "s"}` : " (starting weights, nothing learned yet)"}${Math.abs(wm - wk) > 0.1 ? `, so right now I trust the ${wk > wm ? "market" : "model"} more` : ""}. Combined: ${F.pct(P.pc, 0)} Over.`); }
+  // 5. calibration
+  const cs = PT.calStats(), bi = Math.min(9, Math.max(0, Math.floor(P.pc * 10))), b = cs && cs.B[bi];
+  if (!PT.cfg.calib) L.push(`<b>Calibration:</b> correction is turned off (Paper tab), so I use ${F.pct(P.pc, 0)} as is.`);
+  else if (b && b.w > 0) L.push(`<b>Calibration:</b> when I've said ${F.n(b.lo * 100, 0)}–${F.n(b.hi * 100, 0)}% Over before, Over actually happened ${F.pct(b.act, 0)} of the time (about ${F.n(b.w, 1)} rounds of evidence). ${Math.abs(pc - P.pc) >= 0.005 ? `So I adjust ${F.pct(P.pc, 0)} to <b>${F.pct(pc, 0)}</b>.` : "That's close enough that I don't adjust."}`);
+  else L.push(`<b>Calibration:</b> no settled rounds at this probability level yet, so no adjustment.`);
+  // 6. value vs the odds
+  const sg = P.sig, g = P.gate || {}, a = P.act;
+  if (sg) { const sh = PT.shrink();
+    L.push(`<b>Value check:</b> to be careful I pull my number ${F.pct(sh, 0)} of the way back toward the market's${BL.rounds < 50 ? " (more caution while I'm still new)" : ""}. At the odds on screen, ${nm(sg.side)} pays ${F.n(sg.d, 2)}x and is worth ${F.sg(sg.evAdj * 100, 1)}¢ per $1 after that caution; ${nm(sg.other.side)} pays ${F.n(sg.other.d, 2)}x and is worth ${F.sg(sg.other.evAdj * 100, 1)}¢. I need at least +${F.n(PT.cfg.minEdge * 100, 0)}¢${sg.payOk ? "" : ` and a payout of ${F.n(PT.cfg.minMult, 2)}x or more`}.${(sg.side === "over") !== over && sg.evAdj > 0 ? ` I expect ${over ? "Over" : "Under"} to win, but ${nm(sg.side)} pays so much that even at my ${F.pct(sg.pa, 0)} chance it's worth more than it costs: it should lose more often than it wins, and the wins should more than make up for it.` : ""}`);
+    L.push(!sg.j ? null : sg.j.explore ? `<b>Memory:</b> fewer than 5 past rounds like this (${PT_EDGE[+sg.k.split("|")[0]][2]} edge, ${PT_TIME[+sg.k.split("|")[1]][2]}), so I'm still exploring and would bet half size.`
+      : `<b>Memory:</b> spots like this (${PT_EDGE[+sg.k.split("|")[0]][2]} edge, ${PT_TIME[+sg.k.split("|")[1]][2]}) returned ${F.sg(sg.j.raw * 100, 1)}% over ${sg.j.rounds} rounds${sg.j.roi > 0 ? `, so I size ×${F.n(sg.j.mult, 2)}` : ", so I skip them"}.`); }
+  // 7. the decision
+  let dec;
+  if (g.locked) dec = `<span class="down">🔒 Not trading: Underdog has the odds locked.</span>`;
+  else if (!PT.on) dec = `Paper trading is off, so I'm only watching${!g.ok && g.why ? ` (and couldn't trade anyway: ${esc(g.why)})` : ""}.`;
+  else if (a && a.placed) dec = `<span class="up">Paper trade placed:</span> ${esc(a.why)}.`;
+  else if (a) dec = `Not trading: ${esc(a.why)}.`;
+  else if (!g.ok) dec = `Not trading: ${esc(g.why || "")}.`;
+  else dec = "Deciding…";
+  // 8. sizing
+  const z0 = a && a.size; let size = "";
+  if (z0) size = `<b>Sizing:</b> the bet-size formula (quarter Kelly) gives ${F.pct(z0.kel, 1)} of the ${F.usd(z0.bal)} balance; × ${z0.explore ? "0.5 (still exploring)" : F.n(z0.mem, 2) + " (memory)"}${z0.vm < 1 ? ` × ${F.n(z0.vm, 2)} (choppier than usual)` : ""}${z0.dm < 1 ? ` × ${F.n(z0.dm, 2)} (in a drawdown)` : ""} = ${F.usd(z0.raw)}. Cap: ${F.usd(z0.capPct)} per trade (${F.pct(PT.cfg.maxPct, 0)})${fin(z0.rLeft) ? ` and ${F.usd(Math.max(0, z0.rLeft))} left for this round` : ""}. ${z0.stake >= 1 ? `Stake: <b>${F.usd(z0.stake)}</b>.` : "That's under $1, so no trade."}`;
+  el.innerHTML = `${head}${call}<ul class="ex">${li(L)}</ul>
+    <div style="margin-top:8px;padding:8px;border:1px solid var(--line);border-radius:8px" class="small"><b>Decision:</b> ${dec}${size ? `<div style="margin-top:4px">${size}</div>` : ""}</div>
+    <div class="note">Updated every 5 s from the same numbers as the live projection; nothing here is guessed. Paper money only, never a real bet. Research only, not betting advice.</div>`;
+}
 function renderOdds() {
   const el = $("odds"), on = OCR.active() && (OCR.rects.over || OCR.rects.under);
   el.style.display = on ? "" : "none"; if (!on) return;
@@ -1767,7 +1818,7 @@ function renderOdds() {
 function keepScroll(fn) { // re-rendered panels keep the user's scroll position inside their lists
   const saved = []; document.querySelectorAll(".page.on .scroll, .page.on .tall").forEach(e => { if (!e.scrollTop && !e.scrollLeft) return; const c = e.closest("[id]"); if (c) saved.push([c.id, [...c.querySelectorAll(".scroll, .tall")].indexOf(e), e.scrollTop, e.scrollLeft]); });
   try { fn(); } finally { for (const [id, i, top, left] of saved) { const e = $(id) && $(id).querySelectorAll(".scroll, .tall")[i]; if (e) { e.scrollTop = top; e.scrollLeft = left; } } } }
-function renderLive() { renderProj(); renderOdds(); renderTop(); renderLine(); renderPred(); renderCur(); renderQuick(); }
+function renderLive() { renderProj(); renderThink(); renderOdds(); renderTop(); renderLine(); renderPred(); renderCur(); renderQuick(); }
 function renderLiveSlow() { renderPerf(); renderRecent(); renderStrats(); renderInds(); renderBook(); renderFlow(); drawChart(); }
 
 // --- small SVG charts ---
