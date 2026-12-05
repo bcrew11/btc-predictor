@@ -1747,8 +1747,7 @@ function renderProj() {
       ${n ? `Scored so far (${BL.rounds} rounds, ${n} projections with odds): Brier projection ${F.n(sm("bc"), 3)} · model ${F.n(sm("bm"), 3)} · market ${F.n(sm("bk"), 3)} (lower is better).` : "Weights start 50/50 and are learned from each settled round."} Recorded as made, never edited. Research only, not betting advice.</div>`;
 }
 // ---- "What BCBOT is thinking": the live projection's numbers, in plain words. Only values the app actually computed; nothing is invented. ----
-function renderThink() {
-  const el = $("think"); if (!el) return; const t = now(), rt = lineStart(t), P = M.projNow && M.projNow.rt === rt && t - M.projNow.at < 15 ? M.projNow : null;
+function renderThink() { const els = ["think", "ud-think"].map($).filter(Boolean); if (!els.length) return; const el = {set innerHTML(h) { for (const e of els) e.innerHTML = h; }}; const t = now(), rt = lineStart(t), P = M.projNow && M.projNow.rt === rt && t - M.projNow.at < 15 ? M.projNow : null;
   const nm = s => s === "over" ? "Over" : "Under", li = a => a.filter(Boolean).map(x => `<li>${x}</li>`).join(""), head = `<h3>What BCBOT is thinking <span class="muted">round ${F.hm(rt)} CT</span></h3>`;
   if (!P) { const lv = lineView(rt), rp = refPrice(), why = [];
     if (lv.value == null) why.push("I don't have this round's Over/Under line yet. Draw a box around it on the Underdog tab, or type it in, and I'll start.");
@@ -2008,13 +2007,7 @@ function renderUnderdog(full) {
   const el = $("p-Underdog"); if (!el.classList.contains("on")) return;
   if (full || !$("ud-static")) {
     el.innerHTML = `<h2>Underdog Over/Under line</h2><div id="ud-static" class="g2">
-      <div class="card"><h3>Where the line comes from</h3><table>
-        <tr><td>${badge(LS.VU)}</td><td class="small" style="font-family:inherit">Not available: Underdog publishes no developer API, and the app won't use its private app endpoints.</td></tr>
-        <tr><td>${badge(LS.VN)}</td><td class="small" style="font-family:inherit">Not available: the public Crypto.com exchange API lists no event or strike contracts, and Crypto.com's Predictions data feed is marked "coming soon".</td></tr>
-        <tr><td>${badge(LS.OCR)}</td><td class="small" style="font-family:inherit"><b>Top priority.</b> The exact line, read from your own Underdog window (below). A value is accepted only after ${OCR.need} identical readings.</td></tr>
-        <tr><td>${badge(LS.MAN)}</td><td class="small" style="font-family:inherit">Typed by you; used only when screen reading hasn't read the round's line. Screen reading always takes priority.</td></tr>
-        <tr><td>${badge(LS.EST)}</td><td class="small" style="font-family:inherit">Reconstruction of the CF Bitcoin Real Time Index from its constituent exchanges. Never shown as official.</td></tr></table>
-        <div class="note">Contract rules (Nadex Strike Event Contract filings, Nov 2026): one strike per 5-minute round, equal to the index value published immediately before the contract is issued, with no rounding. The expiration value is the simple average of the index over the 60 seconds before expiration. Underdog: Over wins only if the expiration value is above the line; equal goes to Under. The Bitcoin filing itself wasn't retrievable; this matches the ETH and XRP filings in the same family, and Underdog's help page.</div></div>
+      <div class="card" id="ud-think" style="border-color:#5aa9ff"></div>
       <div class="card"><h3>Read the line from your screen</h3>
         <div class="row"><button class="primary" id="ocr-start">Share Underdog window</button><button id="ocr-stop">Stop</button><button id="ocr-reset">Reset all boxes</button></div>
         <div class="row" style="margin-top:6px"><span class="small muted">Draw a box around:</span><button data-m="line">Over/Under line</button><button data-m="price">Live price</button><button data-m="over">Over odds</button><button data-m="under">Under odds</button><button data-m="cd">Countdown</button>
@@ -2022,6 +2015,13 @@ function renderUnderdog(full) {
         <div id="ocr-modehint" class="small" style="color:var(--gold);min-height:16px"></div>
         <div class="note">Chrome asks which window or tab to share: pick the Underdog one. Then drag a box tightly around the Over/Under number (not the live price). Optionally box the round countdown so rounds are matched by Underdog's own timer. Text recognition runs in this browser; nothing is uploaded.</div>
         <div id="ocr-wrap" style="margin-top:8px"><video id="ocr-vid" muted playsinline autoplay></video><canvas id="ocr-ovl"></canvas><div id="ocr-empty">Not sharing a window. Click “Share Underdog window”.</div></div><div id="ocr-state" class="small" style="margin-top:6px"></div></div>
+      <div class="card"><h3>Where the line comes from</h3><table>
+        <tr><td>${badge(LS.VU)}</td><td class="small" style="font-family:inherit">Not available: Underdog publishes no developer API, and the app won't use its private app endpoints.</td></tr>
+        <tr><td>${badge(LS.VN)}</td><td class="small" style="font-family:inherit">Not available: the public Crypto.com exchange API lists no event or strike contracts, and Crypto.com's Predictions data feed is marked "coming soon".</td></tr>
+        <tr><td>${badge(LS.OCR)}</td><td class="small" style="font-family:inherit"><b>Top priority.</b> The exact line, read from your own Underdog window (below). A value is accepted only after ${OCR.need} identical readings.</td></tr>
+        <tr><td>${badge(LS.MAN)}</td><td class="small" style="font-family:inherit">Typed by you; used only when screen reading hasn't read the round's line. Screen reading always takes priority.</td></tr>
+        <tr><td>${badge(LS.EST)}</td><td class="small" style="font-family:inherit">Reconstruction of the CF Bitcoin Real Time Index from its constituent exchanges. Never shown as official.</td></tr></table>
+        <div class="note">Contract rules (Nadex Strike Event Contract filings, Nov 2026): one strike per 5-minute round, equal to the index value published immediately before the contract is issued, with no rounding. The expiration value is the simple average of the index over the 60 seconds before expiration. Underdog: Over wins only if the expiration value is above the line; equal goes to Under. The Bitcoin filing itself wasn't retrievable; this matches the ETH and XRP filings in the same family, and Underdog's help page.</div></div>
       <div class="card"><h3>Manual entry / correction</h3><div class="form">
         <label>Round (start, CT)<select id="man-round"></select></label><label>Over/Under line<input id="man-line" placeholder="e.g. 91234.56" inputmode="decimal"></label>
         <label>Official expiration value (optional, from Underdog Track)<input id="man-ev" placeholder="e.g. 91240.12" inputmode="decimal"></label></div>
@@ -2051,6 +2051,7 @@ function renderUnderdog(full) {
       download(`underdog_lines_${new Date().toISOString().slice(0, 10)}.csv`, [cols.join(","), ...out.map(r => r.map(q).join(","))].join("\n"), "text/csv"); };
   }
   // dynamic parts
+  renderThink();
   const st = $("ocr-state"); if (st) st.innerHTML = `${OCR.err ? `<span class="down">${esc(OCR.err)}</span><br>` : ""}Status: ${OCR.active() ? (OCR.worker ? (OCR.rects.line ? '<span class="up">reading</span>' : "drag a box around the line") : "loading text recognition…") : "not sharing"}
     · line read: <b>${esc(OCR.lastText || "—")}</b> (confidence ${F.n(OCR.lastConf, 0)})${OCR.cd ? ` · countdown: ${esc(OCR.cd.text)}` : ""}
     ${OCR.rects.price ? ` · live price: <b>${OCR.livePx ? F.usd(OCR.livePx.v) : esc(OCR.livePxText || "—")}</b>` : ""}${OCR.rects.over ? ` · Over: <b>${esc((OCR.oddsText || {}).over || "—")}</b>${OCR.odds.over ? ` (${OCR.odds.over.kind})` : ""}` : ""}${OCR.rects.under ? ` · Under: <b>${esc((OCR.oddsText || {}).under || "—")}</b>${OCR.odds.under ? ` (${OCR.odds.under.kind})` : ""}` : ""}
@@ -2250,7 +2251,8 @@ window.__btc = {PT, tradeGate, oddsClean, oddsLocked, BL, projTick, projScore, m
   await Hist.load();
   (await Store.all("preds")).forEach(p => Preds.set(p.start, p));
   OL.load(await Store.kvGet("liveOnline", null)); BL.load(await Store.kvGet("blend", null)); PT.load(await Store.kvGet("paper", null));
-  (await Store.all("lines")).forEach(r => Lines.set(r.t, r)); LL.fit(); PT.calBackfill(); if (tab === "Paper") renderPaper(true); // the tab may have drawn before the saved rules loaded OCR.rects = {line: null, cd: null, price: null, over: null, under: null, ...(await Store.kvGet("ocrRects", {}))}; OCR.fmt = await Store.kvGet("oddsFmt", "auto");
+  (await Store.all("lines")).forEach(r => Lines.set(r.t, r)); LL.fit(); PT.calBackfill(); if (tab === "Paper") renderPaper(true); // the tab may have drawn before the saved rules loaded
+  OCR.rects = {line: null, cd: null, price: null, over: null, under: null, ...(await Store.kvGet("ocrRects", {}))}; OCR.fmt = await Store.kvGet("oddsFmt", "auto");
   Model = await Store.kvGet("model", null);
   await Cloud.init();
   startFeeds(); pollExtras(); setInterval(pollExtras, 30000);
