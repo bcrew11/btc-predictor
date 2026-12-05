@@ -144,7 +144,7 @@ Requirements: Python 3 with `playwright` and Chromium (`pip install playwright &
 
 ```bash
 cd dev/tests
-for t in test_risk test_settle test_calib test_paper test_proj test_odds_live test_underdog test_preview test_learn test_slow test_browser test_cloud; do
+for t in test_risk test_settle test_calib test_paper test_proj test_think test_odds_live test_underdog test_preview test_learn test_slow test_browser test_cloud; do
   python3 $t.py > /tmp/$t.log 2>&1 && echo "PASS $t" || { echo "FAIL $t"; tail -20 /tmp/$t.log; }
 done
 python3 sweep.py   # layout/UX sweep: every tab at 1500/1280/1024/390 px, overflow, scrolling, typing, downloads
